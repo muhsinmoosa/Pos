@@ -121,7 +121,7 @@ export interface StockMovement {
   id: string;
   productId: string;
   change: number;
-  reason: AdjustmentReason | "sale" | "refund";
+  reason: AdjustmentReason | "sale" | "refund" | "online_order";
   note: string;
   saleId: string | null;
   userId: string;
@@ -291,4 +291,118 @@ export interface ApiErrorBody {
   /** For "plan_limit": which limit and its maximum. HTTP 402. */
   limit?: "stores" | "active_products";
   max?: number;
+}
+
+// Online orders (optional module: Swiggy, Zomato, ... through a provider such as UrbanPiper) -------------------
+
+export type ChannelProvider = "urbanpiper" | "sandbox";
+export type ChannelPlatform = "swiggy" | "zomato";
+
+/** GET /channels/providers — what this server can connect to (404 when the module is off). */
+export interface ChannelProviders {
+  providers: ChannelProvider[];
+  platforms: ChannelPlatform[];
+}
+
+export interface ChannelConnection {
+  id: string;
+  storeId: string;
+  provider: ChannelProvider;
+  platforms: ChannelPlatform[];
+  /** The store's ID at the provider (UrbanPiper location ref ID). */
+  locationRef: string;
+  enabled: boolean;
+  /** Credential keys the provider needs, e.g. ["username", "apiKey"]. Values are never returned. */
+  credentialFields: string[];
+  hasCredentials: boolean;
+  /** Paste this into the provider's webhook settings. It ends in "<token>" except right after connecting. */
+  webhookUrl: string;
+  /** Only in the answer that created or rotated it. */
+  webhookToken?: string;
+  pendingJobs: number;
+  failedJobs: number;
+  lastError: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChannelConnectionInput {
+  platforms: ChannelPlatform[];
+  locationRef?: string;
+  enabled?: boolean;
+  /** Omit to keep the saved credentials. */
+  credentials?: Record<string, string>;
+  rotateWebhookToken?: boolean;
+}
+
+export interface ChannelJob {
+  id: number;
+  kind: "menu" | "stock" | "store_status" | "order_status";
+  attempts: number;
+  status: "pending" | "done" | "failed";
+  lastError: string;
+  runAfter: string;
+  doneAt: string | null;
+  createdAt: string;
+}
+
+export interface ChannelItem {
+  productId: string;
+  name: string;
+  sku: string;
+  category: string;
+  /** Store price, minor units. */
+  price: number;
+  active: boolean;
+  quantity: number;
+  /** On the online menu. */
+  listed: boolean;
+  /** Manual switch: false = sold out online. */
+  available: boolean;
+  /** Also sold out online when store stock is 0 or less. */
+  syncStock: boolean;
+  /** What customers see now. */
+  inStock: boolean;
+}
+
+export type OnlineOrderStatus = "placed" | "accepted" | "ready" | "dispatched" | "completed" | "cancelled";
+
+export interface OnlineOrderLine {
+  /** null: not one of our products. */
+  productId: string | null;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  total: number;
+  /** Options and add-ons. */
+  note: string;
+}
+
+export interface OnlineOrder {
+  id: string;
+  storeId: string;
+  provider: ChannelProvider;
+  platform: string;
+  externalId: string;
+  /** The platform's own order ID (riders and customers quote it). */
+  platformOrderId: string;
+  status: OnlineOrderStatus;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  instructions: string;
+  paymentMethod: string;
+  subtotal: number;
+  discount: number;
+  tax: number;
+  charges: number;
+  total: number;
+  rider: { status: string; name: string; phone: string };
+  cancelReason: string;
+  /** Accepting deducts stock; cancelling returns it. */
+  stockDeducted: boolean;
+  placedAt: string;
+  createdAt: string;
+  updatedAt: string;
+  lines: OnlineOrderLine[];
 }

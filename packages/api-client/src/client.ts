@@ -5,10 +5,18 @@ import type {
   Business,
   CatalogItem,
   Category,
+  ChannelConnection,
+  ChannelConnectionInput,
+  ChannelItem,
+  ChannelJob,
+  ChannelProvider,
+  ChannelProviders,
   DailyReport,
   InventoryItem,
   Me,
   Member,
+  OnlineOrder,
+  OnlineOrderStatus,
   Page,
   Plan,
   PlanInfo,
@@ -190,6 +198,37 @@ export class PosClient {
   addStoreMember = (sid: string, email: string, role: "manager" | "cashier") =>
     this.request<Member>("POST", `/stores/${sid}/members`, { email, role });
   removeStoreMember = (sid: string, uid: string) => this.request<void>("DELETE", `/stores/${sid}/members/${uid}`);
+
+  // Online orders (optional module; these answer 404 when the server has it off)
+  channelProviders = () => this.request<ChannelProviders>("GET", "/channels/providers");
+  channels = (sid: string) => this.request<ChannelConnection[]>("GET", `/stores/${sid}/channels`);
+  saveChannel = (sid: string, provider: ChannelProvider, c: ChannelConnectionInput) =>
+    this.request<ChannelConnection>("PUT", `/stores/${sid}/channels/${provider}`, c);
+  deleteChannel = (sid: string, provider: ChannelProvider) =>
+    this.request<void>("DELETE", `/stores/${sid}/channels/${provider}`);
+  /** Send the online menu now (it is also sent a minute after listing changes). */
+  pushChannelMenu = (sid: string, provider: ChannelProvider) =>
+    this.request<{ queued: boolean }>("POST", `/stores/${sid}/channels/${provider}/menu-sync`);
+  /** Open or close the store for online orders (all the connection's platforms when none are given). */
+  setChannelStoreOpen = (sid: string, provider: ChannelProvider, open: boolean, platforms?: string[]) =>
+    this.request<{ queued: boolean }>("POST", `/stores/${sid}/channels/${provider}/store-status`, { open, platforms });
+  channelJobs = (sid: string, provider: ChannelProvider) =>
+    this.request<ChannelJob[]>("GET", `/stores/${sid}/channels/${provider}/jobs`);
+  retryChannelJobs = (sid: string, provider: ChannelProvider) =>
+    this.request<{ queued: boolean }>("POST", `/stores/${sid}/channels/${provider}/jobs/retry`);
+  channelItems = (sid: string, q?: { q?: string; listed?: boolean; limit?: number; offset?: number }) =>
+    this.request<Page<ChannelItem>>("GET", `/stores/${sid}/channel-items${qs(q)}`);
+  updateChannelItem = (sid: string, pid: string, c: { listed?: boolean; available?: boolean; syncStock?: boolean }) =>
+    this.request<ChannelItem>("PUT", `/stores/${sid}/channel-items/${pid}`, c);
+  /** status: "open" (placed, accepted, ready), one status, or all when omitted. */
+  onlineOrders = (sid: string, q?: { status?: "open" | OnlineOrderStatus; limit?: number; offset?: number }) =>
+    this.request<Page<OnlineOrder>>("GET", `/stores/${sid}/online-orders${qs(q)}`);
+  onlineOrder = (sid: string, id: string) => this.request<OnlineOrder>("GET", `/stores/${sid}/online-orders/${id}`);
+  /** Accept (deducts stock), ready, dispatched, completed, or cancelled (reason required; the customer sees it). */
+  setOnlineOrderStatus = (sid: string, id: string, status: Exclude<OnlineOrderStatus, "placed">, reason?: string) =>
+    this.request<OnlineOrder>("POST", `/stores/${sid}/online-orders/${id}/status`, { status, reason });
+  /** Sandbox provider only: a test order from the online menu. */
+  simulateOnlineOrder = (sid: string) => this.request<OnlineOrder>("POST", `/stores/${sid}/online-orders/simulate`);
 
   // Platform (operators of the hosted service)
   platformBusinesses = (q?: { q?: string; limit?: number; offset?: number }) =>

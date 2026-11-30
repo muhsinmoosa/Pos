@@ -5,6 +5,7 @@ import { Layout } from "./components/Layout";
 import { errorMessage } from "./lib/api";
 import { SessionProvider, useMeQuery, useSession } from "./lib/session";
 import { InventoryPage } from "./pages/Inventory";
+import { OnlineOrdersPage } from "./pages/OnlineOrders";
 import { OnboardingPage } from "./pages/Onboarding";
 import { ProductsPage } from "./pages/Products";
 import { RegisterPage } from "./pages/Register";
@@ -33,6 +34,7 @@ export function App() {
             <Route index element={<Navigate to="/register" replace />} />
             <Route path="register" element={<RegisterPage />} />
             <Route path="sales" element={<SalesPage />} />
+            <Route path="online/*" element={<OnlineOrdersPage />} />
             <Route path="inventory" element={<Guard need="manager"><InventoryPage /></Guard>} />
             <Route path="reports" element={<Guard need="manager"><ReportsPage /></Guard>} />
             <Route path="products" element={<Guard need="admin"><ProductsPage /></Guard>} />

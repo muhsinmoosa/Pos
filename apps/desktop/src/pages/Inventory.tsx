@@ -292,7 +292,7 @@ function HistoryDialog({
             <tr key={m.id}>
               <td>{dateTime(m.createdAt, timezone)}</td>
               <td>
-                <span className="badge">{m.reason}</span>
+                <span className="badge">{m.reason.replace("_", " ")}</span>
               </td>
               <td className={`num strong ${m.change < 0 ? "error-text" : "ok-text"}`}>
                 {m.change > 0 ? "+" : ""}

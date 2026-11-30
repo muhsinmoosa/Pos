@@ -5,12 +5,17 @@ import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { Modal } from "../components/Modal";
 import { ErrorBanner, UpgradeNotice, UsageBadge } from "../components/Notices";
 import { api, isPlanLimit } from "../lib/api";
+import { useChannels } from "../lib/channels";
 import { dateTime, localTimezone } from "../lib/format";
 import { useSession } from "../lib/session";
+import { OnlineSettingsTab } from "./OnlineSettings";
 
 export function SettingsPage() {
-  const { business } = useSession();
+  const { business, store } = useSession();
+  const channels = useChannels(store?.id);
   if (!business) return <div className="empty">No business.</div>;
+  // The online orders module is optional on the server: null = off.
+  const online = !!store && channels.data !== null && channels.data !== undefined;
   return (
     <div className="page">
       <div className="page-head">
@@ -21,6 +26,7 @@ export function SettingsPage() {
         <NavLink to="stores">Stores</NavLink>
         <NavLink to="staff">Staff</NavLink>
         <NavLink to="business">Business</NavLink>
+        {online && <NavLink to="online">Online orders</NavLink>}
         <NavLink to="plan">Plan</NavLink>
       </nav>
       <Routes>
@@ -28,6 +34,7 @@ export function SettingsPage() {
         <Route path="stores" element={<StoresTab business={business} />} />
         <Route path="staff" element={<StaffTab business={business} />} />
         <Route path="business" element={<BusinessTab business={business} />} />
+        {online && store && <Route path="online" element={<OnlineSettingsTab store={store} />} />}
         <Route path="plan" element={<PlanTab business={business} />} />
       </Routes>
     </div>

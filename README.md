@@ -54,6 +54,23 @@ until usage is back under the free limits.
   out by the server. Money is integer minor units, quantities have up to 3 decimals (kg/l), and tax is in basis points,
   either inclusive or exclusive per business.
 
+## Online orders (optional module)
+
+Stores can take Swiggy and Zomato orders through a provider (UrbanPiper today; the module is built so direct
+integrations can be added). Turn it on with `ONLINE_ORDERS_ENABLED=true` and `ONLINE_ORDERS_SECRET` (see
+[`api/.env.example`](api/.env.example)); with it off, the routes don't exist and the apps hide everything about it.
+
+* **Connect** (Settings → Online orders, owners and admins): choose the platforms, enter the provider's API
+  credentials and the store's location ref ID, then paste the webhook URL (shown once) into the provider.
+  The **sandbox** provider needs no account: "Simulate order" makes test orders.
+* **Online menu** (Online orders → Online menu, managers): list products. Changes go out together about a minute
+  later. An item is sold out online when switched off, or when store stock reaches 0 ("Follow stock").
+* **Orders** (Online orders, all staff): new orders beep and show a count in the sidebar. Accept (deducts stock),
+  Food ready, Picked up, Completed, or Reject/Cancel with a reason (returns stock). Each step is sent to the platform.
+
+The UrbanPiper field names follow its published API but have not been checked against a live account yet: try the
+UrbanPiper sandbox (`URBANPIPER_API_URL=https://pos-int.urbanpiper.com`) before going live.
+
 ## Run it locally
 
 ```bash

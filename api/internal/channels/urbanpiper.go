@@ -1,0 +1,368 @@
+package channels
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+)
+
+// UrbanPiper talks to UrbanPiper's POS integration API, which relays to Swiggy, Zomato and other platforms.
+//
+// Field names follow UrbanPiper's published POS integration API (catalogue ingestion, item and store actions,
+// order status, order relay, order status and rider webhooks). Check them against the UrbanPiper sandbox
+// (pos-int.urbanpiper.com) before going live. The tests in urbanpiper_test.go pin the shapes used here.
+//
+// Credentials: "username" and "apiKey" (Atlas → Settings → API access). The connection's location reference is the
+// store's ref ID in UrbanPiper.
+type UrbanPiper struct {
+	BaseURL string // e.g. https://pos-int.urbanpiper.com (sandbox) or https://api.urbanpiper.com
+	HTTP    *http.Client
+}
+
+func NewUrbanPiper(baseURL string) *UrbanPiper {
+	return &UrbanPiper{BaseURL: strings.TrimRight(baseURL, "/"), HTTP: &http.Client{Timeout: 20 * time.Second}}
+}
+
+func (u *UrbanPiper) CredentialFields() []string { return []string{"username", "apiKey"} }
+func (u *UrbanPiper) NeedsLocationRef() bool     { return true }
+
+func (u *UrbanPiper) call(ctx context.Context, c Conn, method, path string, body any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.BaseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "apikey "+c.Credentials["username"]+":"+c.Credentials["apiKey"])
+	res, err := u.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("urbanpiper %s %s: %w", method, path, err)
+	}
+	defer res.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return nil
+	}
+	text := fmt.Sprintf("urbanpiper %s %s: HTTP %d: %s", method, path, res.StatusCode, strings.TrimSpace(string(msg)))
+	if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout && res.StatusCode != http.StatusTooManyRequests {
+		return Permanent(text)
+	}
+	return fmt.Errorf("%s", text)
+}
+
+// rupees converts minor units to the decimal amounts UrbanPiper uses.
+func rupees(minor int64) float64 { return float64(minor) / 100 }
+
+func minor(v float64) int64 { return int64(math.Round(v * 100)) }
+
+type upCategory struct {
+	RefID     string `json:"ref_id"`
+	Name      string `json:"name"`
+	SortOrder int    `json:"sort_order"`
+	Active    bool   `json:"active"`
+}
+
+type upItem struct {
+	RefID            string   `json:"ref_id"`
+	Title            string   `json:"title"`
+	Available        bool     `json:"available"`
+	SoldAtStore      bool     `json:"sold_at_store"`
+	Price            float64  `json:"price"`
+	CurrentStock     int      `json:"current_stock"` // -1: not tracked by UrbanPiper (we send availability instead)
+	CategoryRefIDs   []string `json:"category_ref_ids"`
+	FulfillmentModes []string `json:"fulfillment_modes"`
+}
+
+type upTax struct {
+	Code       string         `json:"code"`
+	Title      string         `json:"title"`
+	Active     bool           `json:"active"`
+	Structure  upTaxStructure `json:"structure"`
+	ItemRefIDs []string       `json:"item_ref_ids"`
+	ClearItems bool           `json:"clear_items"`
+}
+
+type upTaxStructure struct {
+	Type         string  `json:"type"`
+	ApplicableOn string  `json:"applicable_on"`
+	Value        float64 `json:"value"`
+}
+
+type upCatalogue struct {
+	Categories   []upCategory `json:"categories"`
+	Items        []upItem     `json:"items"`
+	OptionGroups []any        `json:"option_groups"`
+	Options      []any        `json:"options"`
+	Taxes        []upTax      `json:"taxes"`
+	Charges      []any        `json:"charges"`
+}
+
+// buildCatalogue makes UrbanPiper's catalogue. Platforms show prices before tax, so tax-inclusive prices are
+// converted, and each tax rate becomes CGST and SGST at half the rate (Indian GST).
+func buildCatalogue(m Menu) upCatalogue {
+	cat := upCatalogue{Categories: []upCategory{}, Items: []upItem{}, OptionGroups: []any{}, Options: []any{}, Taxes: []upTax{}, Charges: []any{}}
+	seen := map[string]bool{}
+	byRate := map[int][]string{}
+	for _, it := range m.Items {
+		if !seen[it.CategoryRef] {
+			seen[it.CategoryRef] = true
+			cat.Categories = append(cat.Categories, upCategory{RefID: it.CategoryRef, Name: it.Category, SortOrder: len(cat.Categories), Active: true})
+		}
+		price := it.Price
+		if m.PricesIncludeTax && it.TaxRateBps > 0 {
+			price = int64(math.Round(float64(price) * 10000 / float64(10000+it.TaxRateBps)))
+		}
+		cat.Items = append(cat.Items, upItem{
+			RefID: it.Ref, Title: it.Name, Available: it.InStock, SoldAtStore: true, Price: rupees(price), CurrentStock: -1,
+			CategoryRefIDs: []string{it.CategoryRef}, FulfillmentModes: []string{"delivery", "pickup"},
+		})
+		if it.TaxRateBps > 0 {
+			byRate[it.TaxRateBps] = append(byRate[it.TaxRateBps], it.Ref)
+		}
+	}
+	rates := make([]int, 0, len(byRate))
+	for r := range byRate {
+		rates = append(rates, r)
+	}
+	sort.Ints(rates)
+	for _, r := range rates {
+		half := float64(r) / 200 // bps → percent, halved
+		for _, part := range []string{"CGST", "SGST"} {
+			cat.Taxes = append(cat.Taxes, upTax{
+				Code: fmt.Sprintf("%s_%d", part, r), Title: fmt.Sprintf("%s %.2f%%", part, half), Active: true,
+				Structure:  upTaxStructure{Type: "percentage", ApplicableOn: "item.price", Value: half},
+				ItemRefIDs: byRate[r], ClearItems: true,
+			})
+		}
+	}
+	return cat
+}
+
+func (u *UrbanPiper) PushMenu(ctx context.Context, c Conn, m Menu) error {
+	return u.call(ctx, c, http.MethodPost, "/external/api/v1/inventory/locations/"+url.PathEscape(c.LocationRef)+"/", buildCatalogue(m))
+}
+
+type upAction struct {
+	LocationRefID string   `json:"location_ref_id"`
+	Platforms     []string `json:"platforms"`
+	ItemRefIDs    []string `json:"item_ref_ids,omitempty"`
+	Action        string   `json:"action"`
+}
+
+func action(on bool) string {
+	if on {
+		return "enable"
+	}
+	return "disable"
+}
+
+func (u *UrbanPiper) SetStock(ctx context.Context, c Conn, inStock, outOfStock []string) error {
+	for _, batch := range []struct {
+		ids []string
+		on  bool
+	}{{inStock, true}, {outOfStock, false}} {
+		if len(batch.ids) == 0 {
+			continue
+		}
+		if err := u.call(ctx, c, http.MethodPost, "/hub/api/v1/items/",
+			upAction{LocationRefID: c.LocationRef, Platforms: c.Platforms, ItemRefIDs: batch.ids, Action: action(batch.on)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (u *UrbanPiper) SetStoreOpen(ctx context.Context, c Conn, platforms []string, open bool) error {
+	return u.call(ctx, c, http.MethodPost, "/hub/api/v1/location/",
+		upAction{LocationRefID: c.LocationRef, Platforms: platforms, Action: action(open)})
+}
+
+var upStatusOut = map[string]string{
+	StatusAccepted:   "Acknowledged",
+	StatusReady:      "Food Ready",
+	StatusDispatched: "Dispatched",
+	StatusCompleted:  "Completed",
+	StatusCancelled:  "Cancelled",
+}
+
+var upStatusIn = map[string]string{
+	"placed":       StatusPlaced,
+	"acknowledged": StatusAccepted,
+	"food ready":   StatusReady,
+	"dispatched":   StatusDispatched,
+	"completed":    StatusCompleted,
+	"cancelled":    StatusCancelled,
+}
+
+func (u *UrbanPiper) SetOrderStatus(ctx context.Context, c Conn, externalID, status, message string) error {
+	s, ok := upStatusOut[status]
+	if !ok {
+		return Permanent("urbanpiper: no status for " + status)
+	}
+	if message == "" {
+		message = "Updated from POS"
+	}
+	return u.call(ctx, c, http.MethodPut, "/external/api/v1/orders/"+url.PathEscape(externalID)+"/status/",
+		map[string]string{"new_status": s, "message": message})
+}
+
+// flexID reads an ID sent as a JSON number or string.
+type flexID string
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*f = flexID(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*f = flexID(n.String())
+	return nil
+}
+
+type upOption struct {
+	Title string  `json:"title"`
+	Price float64 `json:"price"`
+}
+
+type upWebhook struct {
+	// Order relay
+	Order *struct {
+		Details struct {
+			ID           flexID  `json:"id"`
+			Channel      string  `json:"channel"`
+			OrderState   string  `json:"order_state"`
+			Created      int64   `json:"created"` // ms since epoch
+			Subtotal     float64 `json:"order_subtotal"`
+			Total        float64 `json:"order_total"`
+			TotalTaxes   float64 `json:"total_taxes"`
+			TotalCharges float64 `json:"total_charges"`
+			Discount     float64 `json:"discount"`
+			Instructions string  `json:"instructions"`
+			ExtPlatforms []struct {
+				Name string `json:"name"`
+				ID   flexID `json:"id"`
+			} `json:"ext_platforms"`
+		} `json:"details"`
+		Items []struct {
+			MerchantID    string     `json:"merchant_id"`
+			Title         string     `json:"title"`
+			Quantity      float64    `json:"quantity"`
+			Price         float64    `json:"price"`
+			Total         float64    `json:"total"`
+			OptionsToAdd  []upOption `json:"options_to_add"`
+			Instructions  string     `json:"instructions"`
+			OptionsRemove []upOption `json:"options_to_remove"`
+		} `json:"items"`
+		Payment []struct {
+			Option string `json:"option"`
+		} `json:"payment"`
+	} `json:"order"`
+	Customer *struct {
+		Name    string `json:"name"`
+		Phone   string `json:"phone"`
+		Address *struct {
+			Line1       string `json:"line_1"`
+			Line2       string `json:"line_2"`
+			SubLocality string `json:"sub_locality"`
+			City        string `json:"city"`
+			Pin         string `json:"pin"`
+		} `json:"address"`
+	} `json:"customer"`
+
+	// Order status change and rider status
+	OrderID      flexID `json:"order_id"`
+	NewState     string `json:"new_state"`
+	Message      string `json:"message"`
+	DeliveryInfo *struct {
+		CurrentState string `json:"current_state"`
+		Person       struct {
+			Name  string `json:"name"`
+			Phone string `json:"phone"`
+		} `json:"delivery_person_details"`
+	} `json:"delivery_info"`
+}
+
+func (u *UrbanPiper) ParseWebhook(body []byte) ([]Event, error) {
+	var w upWebhook
+	if err := json.Unmarshal(body, &w); err != nil {
+		return nil, Permanent("urbanpiper webhook: " + err.Error())
+	}
+	switch {
+	case w.Order != nil:
+		d := w.Order.Details
+		if d.ID == "" {
+			return nil, Permanent("urbanpiper webhook: order without id")
+		}
+		o := &OrderEvent{
+			ExternalID: string(d.ID), Platform: strings.ToLower(d.Channel), Instructions: d.Instructions,
+			Subtotal: minor(d.Subtotal), Discount: minor(d.Discount), Tax: minor(d.TotalTaxes), Charges: minor(d.TotalCharges),
+			Total: minor(d.Total), PlacedAt: time.Now(),
+		}
+		if d.Created > 0 {
+			o.PlacedAt = time.UnixMilli(d.Created)
+		}
+		for _, p := range d.ExtPlatforms {
+			if o.Platform == "" || strings.EqualFold(p.Name, o.Platform) {
+				o.Platform, o.PlatformOrderID = strings.ToLower(p.Name), string(p.ID)
+				break
+			}
+		}
+		if len(w.Order.Payment) > 0 {
+			o.PaymentMethod = w.Order.Payment[0].Option
+		}
+		if c := w.Customer; c != nil {
+			o.CustomerName, o.CustomerPhone = c.Name, c.Phone
+			if a := c.Address; a != nil {
+				var parts []string
+				for _, p := range []string{a.Line1, a.Line2, a.SubLocality, a.City, a.Pin} {
+					if p = strings.TrimSpace(p); p != "" {
+						parts = append(parts, p)
+					}
+				}
+				o.CustomerAddress = strings.Join(parts, ", ")
+			}
+		}
+		for _, it := range w.Order.Items {
+			var notes []string
+			for _, op := range it.OptionsToAdd {
+				notes = append(notes, "+ "+op.Title)
+			}
+			for _, op := range it.OptionsRemove {
+				notes = append(notes, "− "+op.Title)
+			}
+			if s := strings.TrimSpace(it.Instructions); s != "" {
+				notes = append(notes, s)
+			}
+			o.Lines = append(o.Lines, OrderLineEvent{
+				ItemRef: it.MerchantID, Name: it.Title, Quantity: it.Quantity, UnitPrice: minor(it.Price), Total: minor(it.Total),
+				Note: strings.Join(notes, "; "),
+			})
+		}
+		return []Event{{Order: o}}, nil
+	case w.DeliveryInfo != nil && w.OrderID != "":
+		return []Event{{Rider: &RiderEvent{ExternalID: string(w.OrderID), Status: w.DeliveryInfo.CurrentState,
+			Name: w.DeliveryInfo.Person.Name, Phone: w.DeliveryInfo.Person.Phone}}}, nil
+	case w.NewState != "" && w.OrderID != "":
+		st, ok := upStatusIn[strings.ToLower(strings.TrimSpace(w.NewState))]
+		if !ok {
+			return nil, nil
+		}
+		return []Event{{Status: &StatusEvent{ExternalID: string(w.OrderID), Status: st, Message: w.Message}}}, nil
+	}
+	return nil, nil
+}

@@ -23,6 +23,21 @@ type Config struct {
 
 	// Emails (Kratos identities) made platform admins on sign-in. Bootstrap for the operators.
 	PlatformAdminEmails []string
+
+	OnlineOrders OnlineOrders
+}
+
+// OnlineOrders configures the online ordering module (Swiggy, Zomato, ... through a provider such as UrbanPiper).
+type OnlineOrders struct {
+	Enabled bool // ONLINE_ORDERS_ENABLED=true registers the routes and starts the worker
+	// Encrypts provider credentials at rest. Required in production; changing it makes saved credentials unreadable.
+	Secret string
+	// The API's address as providers reach it (webhook URLs).
+	PublicURL string
+	// UrbanPiper API base URL; empty = UrbanPiper not offered.
+	UrbanPiperURL string
+	// Offer the "sandbox" provider (simulated orders). Default: on outside production.
+	Sandbox bool
 }
 
 // Hydra is the OAuth 2.0 / OIDC server the native apps sign in with.
@@ -83,6 +98,27 @@ func Load() (Config, error) {
 			ModelID:   os.Getenv("OPENFGA_MODEL_ID"),
 		},
 		PlatformAdminEmails: list(strings.ToLower(os.Getenv("PLATFORM_ADMIN_EMAILS"))),
+	}
+	prod := c.Production
+	sandboxDefault := "true"
+	if prod {
+		sandboxDefault = "false"
+	}
+	c.OnlineOrders = OnlineOrders{
+		Enabled:       env("ONLINE_ORDERS_ENABLED", "false") == "true",
+		Secret:        os.Getenv("ONLINE_ORDERS_SECRET"),
+		PublicURL:     env("PUBLIC_API_URL", "http://localhost:8080"),
+		UrbanPiperURL: env("URBANPIPER_API_URL", "https://pos-int.urbanpiper.com"),
+		Sandbox:       env("ONLINE_ORDERS_SANDBOX", sandboxDefault) == "true",
+	}
+	if c.OnlineOrders.UrbanPiperURL == "off" {
+		c.OnlineOrders.UrbanPiperURL = ""
+	}
+	if c.OnlineOrders.Enabled && c.OnlineOrders.Secret == "" {
+		if prod {
+			return c, fmt.Errorf("production needs ONLINE_ORDERS_SECRET when ONLINE_ORDERS_ENABLED=true")
+		}
+		c.OnlineOrders.Secret = "development-only-online-orders-secret"
 	}
 	if c.Production {
 		var missing []string

@@ -17,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
@@ -51,24 +52,29 @@ type user struct {
 
 func newUser(name string) user { return user{id: uuid.NewString(), email: name + "@example.com"} }
 
-func setup(t *testing.T) *env {
+// setup starts the API. extra adds optional modules (online orders) built on the same pool and business service.
+func setup(t *testing.T, extra ...func(*pgxpool.Pool, *business.Service) httpapi.Feature) *env {
 	gin.SetMode(gin.TestMode)
 	gin.DefaultWriter = io.Discard // no request log lines in test output
 	pool := testdb.Open(t)
 	mem := authz.NewMemory()
 	outbox := authz.NewOutbox(pool, mem)
 	biz := business.NewService(pool, mem, outbox)
+	features := []httpapi.Feature{
+		business.NewHandlers(biz, mem),
+		catalog.NewHandlers(catalog.NewService(pool, biz)),
+		inventory.NewHandlers(inventory.NewService(pool, biz)),
+		sales.NewHandlers(sales.NewService(pool, biz)),
+	}
+	for _, f := range extra {
+		features = append(features, f(pool, biz))
+	}
 	r := httpapi.NewRouter(httpapi.Deps{
 		Auth:        headerAuth{},
 		Users:       users.NewStore(pool),
 		Authz:       mem,
 		AdminEmails: []string{"op@example.com"},
-		Features: []httpapi.Feature{
-			business.NewHandlers(biz, mem),
-			catalog.NewHandlers(catalog.NewService(pool, biz)),
-			inventory.NewHandlers(inventory.NewService(pool, biz)),
-			sales.NewHandlers(sales.NewService(pool, biz)),
-		},
+		Features:    features,
 	})
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)

@@ -4,6 +4,7 @@ import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { idbClear } from "../offline/idb";
 import { outbox, startOutboxSync, useOutbox } from "../offline/outbox";
+import { useNewOnlineOrders, useOnlineOrdersOn } from "../lib/channels";
 import { dateTime } from "../lib/format";
 import { clearCachedMe, useSession } from "../lib/session";
 import { Modal } from "./Modal";
@@ -13,11 +14,14 @@ interface NavItem {
   label: string;
   icon: string;
   need?: "manager" | "admin";
+  /** Only when the store takes online orders. */
+  online?: boolean;
 }
 
 const NAV: NavItem[] = [
   { to: "/register", label: "Register", icon: "🛒" },
   { to: "/sales", label: "Sales", icon: "🧾" },
+  { to: "/online", label: "Online orders", icon: "🛵", online: true },
   { to: "/inventory", label: "Inventory", icon: "📦", need: "manager" },
   { to: "/reports", label: "Reports", icon: "📊", need: "manager" },
   { to: "/products", label: "Products", icon: "🏷️", need: "admin" },
@@ -52,7 +56,9 @@ export function Layout() {
     if (!pending.length) void idbClear();
   };
 
-  const visible = NAV.filter((n) => !n.need || can[n.need]);
+  const onlineOn = useOnlineOrdersOn(store?.id);
+  const newOnline = useNewOnlineOrders(store?.id, onlineOn);
+  const visible = NAV.filter((n) => (!n.need || can[n.need]) && (!n.online || onlineOn));
   const failed = pending.filter((p) => p.failed).length;
 
   return (
@@ -69,6 +75,11 @@ export function Layout() {
                 {n.icon}
               </span>
               {n.label}
+              {n.online && newOnline > 0 && (
+                <span className="badge warn small nav-count" title="New online orders">
+                  {newOnline}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>

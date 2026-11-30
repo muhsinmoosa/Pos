@@ -19,6 +19,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
 	"github.com/muhsinmoosa/pos/api/internal/catalog"
+	"github.com/muhsinmoosa/pos/api/internal/channels"
 	"github.com/muhsinmoosa/pos/api/internal/config"
 	"github.com/muhsinmoosa/pos/api/internal/db"
 	"github.com/muhsinmoosa/pos/api/internal/httpapi"
@@ -99,6 +100,31 @@ func run() error {
 	}
 
 	bizSvc := business.NewService(pool, fga, outbox)
+	features := []httpapi.Feature{
+		business.NewHandlers(bizSvc, fga),
+		catalog.NewHandlers(catalog.NewService(pool, bizSvc)),
+		inventory.NewHandlers(inventory.NewService(pool, bizSvc)),
+		sales.NewHandlers(sales.NewService(pool, bizSvc)),
+	}
+	// Optional module: online orders from Swiggy, Zomato, ... (ONLINE_ORDERS_ENABLED).
+	var channelWorker *channels.Worker
+	if oo := cfg.OnlineOrders; oo.Enabled {
+		sealer, err := channels.NewSealer(oo.Secret)
+		if err != nil {
+			return err
+		}
+		providers := map[string]channels.Provider{}
+		if oo.UrbanPiperURL != "" {
+			providers["urbanpiper"] = channels.NewUrbanPiper(oo.UrbanPiperURL)
+		}
+		if oo.Sandbox {
+			providers["sandbox"] = &channels.Sandbox{}
+		}
+		chSvc := channels.NewService(pool, bizSvc, channels.Options{Providers: providers, Sealer: sealer, PublicURL: oo.PublicURL})
+		features = append(features, channels.NewHandlers(chSvc))
+		channelWorker = channels.NewWorker(chSvc)
+		slog.Info("online orders enabled", "providers", chSvc.ProviderNames())
+	}
 	router := httpapi.NewRouter(httpapi.Deps{
 		Auth:        auth.NewOry(h.AdminURL, cfg.KratosPublicURL, cfg.KratosAdminURL, h.RequiredScope),
 		Users:       users.NewStore(pool),
@@ -106,17 +132,15 @@ func run() error {
 		AdminEmails: cfg.PlatformAdminEmails,
 		CORSOrigins: cfg.CORSOrigins,
 		AuthConfig:  authConfig,
-		Features: []httpapi.Feature{
-			business.NewHandlers(bizSvc, fga),
-			catalog.NewHandlers(catalog.NewService(pool, bizSvc)),
-			inventory.NewHandlers(inventory.NewService(pool, bizSvc)),
-			sales.NewHandlers(sales.NewService(pool, bizSvc)),
-		},
+		Features:    features,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go outbox.Run(ctx)
+	if channelWorker != nil {
+		go channelWorker.Run(ctx)
+	}
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)

@@ -38,6 +38,18 @@ Go REST API (Gin) for the POS. Architecture overview: the root `README.md`.
   - Stock may go negative.
   - Refunds take partial quantities; amounts come from cumulative shares so there is no rounding drift.
   - The daily report uses the store's timezone.
+- `internal/channels` (optional, `ONLINE_ORDERS_ENABLED=true`): online orders from Swiggy, Zomato, ... through a provider.
+  - `Provider` interface; `UrbanPiper` (aggregator) and `Sandbox` (no outside calls, "simulate order"). Direct Swiggy or
+    Zomato integrations would be more providers.
+  - Connections per store (`channel_connections`); credentials sealed with AES-GCM (`ONLINE_ORDERS_SECRET`); webhooks
+    at `/public/channels/:cid/webhook/:token` (only the token's hash is stored, shown once).
+  - Online menu: `channel_items` (listed, available, sync_stock). Item ref IDs sent to providers are product UUIDs.
+    Availability changes are sent as diffs against `channel_item_state`.
+  - Orders: `online_orders`; accepting deducts stock (`stock_movements.reason = 'online_order'`), cancelling returns it.
+    Provider-side status updates only move orders forward.
+  - Provider calls go through `channel_jobs`: `Worker` runs them in order per connection and group (menu+stock, order
+    status, store status), with backoff, 8 attempts. Menu pushes are debounced 60 s and deduplicated (Zomato hides the
+    restaurant from search briefly on every menu update). `Worker` also syncs availability with stock every 30 s.
 - `internal/qty`: decimal quantity ↔ milli conversion and rounding (half away from zero).
 - `internal/apitest`: full HTTP tests against Postgres (`TEST_POSTGRES_URL`), using `authz.Memory` and a header authenticator.
 
@@ -64,6 +76,16 @@ Signed in, stock and sales:
 Signed in, staff:
 - `GET|POST /businesses/:bid/members`, `DELETE /businesses/:bid/members/:uid`
 - `GET|POST /stores/:sid/members`, `DELETE /stores/:sid/members/:uid`
+
+Online orders (only with `ONLINE_ORDERS_ENABLED=true`):
+- `POST /public/channels/:cid/webhook/:token` (provider webhooks)
+- `GET /channels/providers`
+- `GET /stores/:sid/channels`, `PUT|DELETE /stores/:sid/channels/:provider`
+- `POST /stores/:sid/channels/:provider/menu-sync`, `POST /stores/:sid/channels/:provider/store-status`
+- `GET /stores/:sid/channels/:provider/jobs`, `POST /stores/:sid/channels/:provider/jobs/retry`
+- `GET /stores/:sid/channel-items`, `PUT /stores/:sid/channel-items/:pid`
+- `GET /stores/:sid/online-orders`, `GET /stores/:sid/online-orders/:id`, `POST /stores/:sid/online-orders/:id/status`
+- `POST /stores/:sid/online-orders/simulate` (sandbox)
 
 Platform admins:
 - `GET /platform/businesses`, `PUT /platform/businesses/:bid/plan`
