@@ -215,19 +215,27 @@ func (s *Service) Post(ctx context.Context, userID, storeID, resID string, in En
 	return s.reservation(ctx, storeID, resID, true)
 }
 
+// NightAuditResult: the night, room charges posted now, and confirmed stays due by then that haven't arrived
+// (candidates for no-show).
+type NightAuditResult struct {
+	Night           string `json:"night"`
+	Posted          int    `json:"posted"`
+	PendingArrivals int    `json:"pendingArrivals"`
+}
+
 // NightAudit posts the room charge of one night (default: today in the property) for every in-house stay.
 // Safe to run again: a night is charged once.
-func (s *Service) NightAudit(ctx context.Context, userID, storeID, date string) (map[string]any, error) {
+func (s *Service) NightAudit(ctx context.Context, userID, storeID, date string) (NightAuditResult, error) {
 	if err := s.biz.RequireStore(ctx, userID, CanFrontDesk, storeID); err != nil {
-		return nil, err
+		return NightAuditResult{}, err
 	}
 	night, err := s.today(ctx, storeID)
 	if err != nil {
-		return nil, err
+		return NightAuditResult{}, err
 	}
 	if date != "" {
 		if night, err = parseDate("date", date); err != nil {
-			return nil, err
+			return NightAuditResult{}, err
 		}
 	}
 	posted := 0
@@ -268,12 +276,10 @@ func (s *Service) NightAudit(ctx context.Context, userID, storeID, date string) 
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return NightAuditResult{}, err
 	}
-	var noShows int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM hotel_reservations WHERE store_id = $1 AND status = 'confirmed' AND arrival <= $2`,
-		storeID, night).Scan(&noShows); err != nil {
-		return nil, err
-	}
-	return map[string]any{"night": night.Format(dateLayout), "posted": posted, "pendingArrivals": noShows}, nil
+	res := NightAuditResult{Night: night.Format(dateLayout), Posted: posted}
+	err = s.pool.QueryRow(ctx, `SELECT count(*) FROM hotel_reservations WHERE store_id = $1 AND status = 'confirmed' AND arrival <= $2`,
+		storeID, night).Scan(&res.PendingArrivals)
+	return res, err
 }

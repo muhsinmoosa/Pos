@@ -124,9 +124,12 @@ func TestHotelStay(t *testing.T) {
 	}
 
 	// Asha leaves early (today): one night is charged, the bill must be settled first.
-	var er errResp
-	if got := e.do(rita, "POST", base+"/reservations/"+asha.ID+"/check-out", nil, &er); got != 422 || er.Field != "balance" {
-		t.Fatalf("check-out with balance: %d %+v", got, er)
+	var due422 struct {
+		Field  string
+		Amount int64
+	}
+	if got := e.do(rita, "POST", base+"/reservations/"+asha.ID+"/check-out", nil, &due422); got != 422 || due422.Field != "balance" || due422.Amount != 204000 {
+		t.Fatalf("check-out with balance: %d %+v", got, due422)
 	}
 	e.must(200, rita, "GET", base+"/reservations/"+asha.ID, nil, &r)
 	due := r.Folio.Balance // 448000 room + 56000 minibar − 300000 paid

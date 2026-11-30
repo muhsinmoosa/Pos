@@ -641,11 +641,12 @@ func (s *Service) CheckOut(ctx context.Context, userID, storeID, id string) (Res
 			return err
 		}
 		if balance != 0 {
-			verb := "still owes"
+			// amount: what the guest owes (> 0) or has overpaid (< 0), in minor units.
+			msg := "the guest still owes money: take a payment first"
 			if balance < 0 {
-				verb, balance = "has overpaid", -balance
+				msg = "the guest has overpaid: refund the difference first"
 			}
-			return apperr.Invalidf("balance", fmt.Sprintf("the guest %s %d: settle the bill first", verb, balance))
+			return &apperr.Invalid{Field: "balance", Message: msg, Amount: &balance}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE hotel_reservations SET status = 'checked_out', departure = $2, checked_out_at = now(),
 			updated_at = now() WHERE id = $1`, id, departure); err != nil {

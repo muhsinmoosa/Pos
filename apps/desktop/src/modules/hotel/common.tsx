@@ -72,7 +72,5 @@ export function HotelError({ error }: { error: unknown }) {
 /** Amount (minor units) in a 422 "balance" refusal of check-out: > 0 the guest owes, < 0 overpaid; null if not one. */
 export function checkoutBalance(e: unknown): number | null {
   if (!(e instanceof ApiError) || e.status !== 422 || e.body.field !== "balance") return null;
-  const m = /(owes|overpaid)\D*(\d+)/.exec(e.body.message ?? "");
-  if (!m) return 0;
-  return m[1] === "owes" ? Number(m[2]) : -Number(m[2]);
+  return typeof e.body.amount === "number" ? e.body.amount : 0;
 }

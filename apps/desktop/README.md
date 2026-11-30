@@ -1,5 +1,9 @@
 # @pos/desktop — POS desktop & web app
 
+One app for every kind of business on the platform: the core (sign-in, businesses, locations, staff, plans) plus
+industry modules — `retail` (supermarket/grocery till) and `hotel` (front desk ERP) today. A business turns modules
+on (`business.modules`); the app shows only the screens of those modules that the user's roles allow.
+
 Electron + Vite + React 18 + TypeScript. The same renderer runs inside Electron (Windows, macOS, Linux)
 and as a plain web app hosted with the API server. The API contract is `@pos/api-client` (`packages/api-client`).
 
@@ -83,7 +87,7 @@ and revocation endpoints (`serve.public.cors`).
 
 Both implementations sit behind `src/auth` (`AuthProvider` interface: `init`, `signIn`, `refresh`, `signOut`).
 
-## Offline behaviour
+## Offline behaviour (retail)
 
 - The store catalog is cached in IndexedDB and refreshed every minute with `updatedSince` (full reload every 30 min).
 - If a sale can't reach the server (network error, 5xx, 401), the `SaleInput` — whose `id` is a client UUID and is
@@ -98,14 +102,76 @@ Both implementations sit behind `src/auth` (`AuthProvider` interface: `init`, `s
 `↑/↓` select line · `+/−` change quantity · `Del` remove line · `F9` pay · `Esc` clear search, then cart ·
 in Pay: `Alt+1..4` method, `Enter` complete.
 
+## Modules and roles
+
+`src/modules/registry.ts` lists the app modules (`MODULES`). Each is an `AppModule` (`src/modules/types.ts`):
+
+| Field | Purpose |
+| --- | --- |
+| `id`, `name` | Server module id (as in `business.modules`) and the sidebar group heading. |
+| `location` | What a store is called (`store`, `property`); the shell uses it when all turned-on modules agree. |
+| `pages` | Routes: `path`, `element`, optional `nav: { label, icon }`, and access (`roles`, `adminOnly`). |
+| `settings` | Optional extra Settings tab (owners/admins), e.g. the hotel's room types. |
+| `onboarding` | Choice card (title, icon, blurb) in onboarding and Settings → Modules. |
+| `TopbarStatus`, `signOutWarning` | Optional top-bar widget and sign-out check (retail: sales outbox). |
+
+The shell (`App.tsx`, `components/Layout.tsx`, `pages/Settings.tsx`, `pages/Onboarding.tsx`) knows nothing
+module-specific: it builds routes and nav with `visiblePages(business.modules, can)`. Access rules (`canAccess`):
+
+- business owners/admins see every page of the turned-on modules (and Settings);
+- store **managers** see every page except `adminOnly` ones (business-wide catalogs);
+- other store roles see pages that list their role; a person with several roles sees the union.
+
+| Module | Page | Who |
+| --- | --- | --- |
+| retail | Register, Sales | cashier, manager, owner/admin |
+| retail | Inventory, Reports | manager, owner/admin |
+| retail | Products | owner/admin |
+| hotel | Front desk, Reservations, Guests | receptionist, manager, owner/admin |
+| hotel | Housekeeping | housekeeper, receptionist, manager, owner/admin |
+| hotel | Rooms & rates, Night audit | manager, owner/admin (room types/rates: owner/admin edit) |
+
+Role names, role descriptions and plan-limit names come from `GET /public/modules` (`src/lib/moduleCatalog.ts`,
+cached for offline start-up). Plan limits are maps keyed by limit key (`stores`, `retail.active_products`,
+`hotel.rooms`); `UsageBadge` / `LimitNotice` / `UpgradeNotice` (`components/Notices.tsx`) take any key.
+
+### Adding a module
+
+Example: a clothing store module whose server id is `clothing`.
+
+1. Create `src/modules/clothing/` with its screens (use `api.clothing.*` once `@pos/api-client` has it) and an
+   `index.tsx` exporting the module:
+
+   ```tsx
+   export const clothingModule: AppModule = {
+     id: "clothing",
+     name: "Clothing",
+     location: { one: "store", many: "stores" },
+     pages: [
+       { path: "clothing/pos", element: <ClothingPos />, nav: { label: "Sell", icon: "👕" }, roles: ["cashier"] },
+       { path: "clothing/sizes", element: <SizeCharts />, nav: { label: "Size charts", icon: "📏" } }, // managers+
+     ],
+     onboarding: { title: "Clothing store", icon: "👗", blurb: "Sizes and colours, alterations, exchanges." },
+   };
+   ```
+2. Add it to `MODULES` in `src/modules/registry.ts` — that one line is all the shell needs.
+
+Paths are app-wide, so prefix them with the module id. Roles named in `roles` are the server's store role ids
+(`GET /public/modules`); its staff screen offers them automatically once the module is on.
+
 ## Layout
 
 ```
-electron/   main.ts (window, IPC), preload.ts (window.pos bridge), oauth.ts, loopback.ts, pkce.ts,
-            tokenStore.ts (safeStorage), print.ts (hidden-window printing), bridge.d.ts (bridge types)
-scripts/    dev.mjs (Vite + Electron dev runner), build-electron.mjs (esbuild for main/preload)
-src/auth/   AuthProvider interface, Electron + web implementations, React context
-src/offline catalog cache (IndexedDB), sales outbox
-src/lib/    api client, session/roles, formatting, receipts
-src/pages/  Register, Pay, Products, Inventory, Sales, Reports, Settings, Onboarding, SignIn
+electron/        main.ts (window, IPC), preload.ts (window.pos bridge), oauth.ts, loopback.ts, pkce.ts,
+                 tokenStore.ts (safeStorage), print.ts (hidden-window printing), bridge.d.ts (bridge types)
+scripts/         dev.mjs (Vite + Electron dev runner), build-electron.mjs (esbuild for main/preload)
+src/auth/        AuthProvider interface, Electron + web implementations, React context
+src/lib/         api client, session/roles, module catalog (names from the server), formatting, receipts/printing
+src/offline/     IndexedDB key-value store
+src/components/  shell (Layout), modal, notices (errors, plan limits), pager, receipt view
+src/pages/       core screens: Settings (locations, staff, business, modules, plan), Onboarding, SignIn
+src/modules/     registry.ts, types.ts and one folder per module:
+  retail/        Register, Pay, Products, Inventory, Sales, Reports, offline catalog cache, sales outbox
+  hotel/         Front desk board, Reservations (+ new booking, reservation drawer with folio), Guests,
+                 Housekeeping, Rooms & rates, Night audit & report, folio printing
 ```

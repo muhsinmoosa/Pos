@@ -145,4 +145,7 @@ export interface ApiErrorBody {
   /** For "plan_limit": which limit and its maximum. HTTP 402. */
   limit?: LimitKey;
   max?: number;
+  /** For some "invalid" answers, a money amount in minor units. Check-out refused with field "balance": > 0 the
+   * guest still owes this much, < 0 they have overpaid it. */
+  amount?: number;
 }

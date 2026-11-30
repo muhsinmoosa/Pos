@@ -40,8 +40,8 @@ export function HotelReportPage() {
       )}
       {d && d.pendingAudits > 0 && (
         <div className="banner error" role="alert">
-          {d.pendingAudits} in-house night{d.pendingAudits === 1 ? "" : "s"} not posted yet for this date — run the night
-          audit so room revenue is complete.
+          {d.pendingAudits} in-house stay{d.pendingAudits === 1 ? "" : "s"} without this night posted — run the night audit
+          so room revenue is complete.
         </div>
       )}
       {r.isLoading && <p className="muted">Loading…</p>}

@@ -20,6 +20,8 @@ var (
 type Invalid struct {
 	Field   string
 	Message string
+	// Amount, when set, is a money amount the client needs (e.g. what a guest still owes), sent as "amount".
+	Amount *int64
 }
 
 func (e *Invalid) Error() string { return e.Field + ": " + e.Message }
@@ -53,7 +55,11 @@ func Write(c *gin.Context, err error) {
 	case errors.Is(err, ErrForbidden):
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 	case errors.As(err, &inv):
-		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid", "field": inv.Field, "message": inv.Message})
+		body := gin.H{"error": "invalid", "field": inv.Field, "message": inv.Message}
+		if inv.Amount != nil {
+			body["amount"] = *inv.Amount
+		}
+		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, body)
 	case errors.As(err, &conf):
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "conflict", "field": conf.Field, "message": conf.Message})
 	case errors.As(err, &lim):
