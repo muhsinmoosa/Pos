@@ -1,7 +1,7 @@
 import { ApiError, type Sale, type SaleInput } from "@pos/api-client";
 import { useSyncExternalStore } from "react";
-import { api, errorMessage, isRetryable } from "../lib/api";
-import { readJSON, writeJSON } from "../lib/storage";
+import { api, errorMessage, isRetryable } from "../../lib/api";
+import { readJSON, writeJSON } from "../../lib/storage";
 
 // Persistent outbox for sales that couldn't reach the server. SaleInput carries a client UUID and the
 // server treats it idempotently, so retrying is always safe. 4xx errors (except 401/408/429) are not retried:
@@ -59,7 +59,7 @@ export async function flushOutbox(): Promise<Sale[]> {
   try {
     for (const entry of entries.filter((e) => !e.failed)) {
       try {
-        const sale = await api.createSale(entry.storeId, entry.sale);
+        const sale = await api.retail.createSale(entry.storeId, entry.sale);
         done.push(sale);
         set(entries.filter((e) => e.sale.id !== entry.sale.id));
       } catch (err) {

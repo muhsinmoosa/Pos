@@ -1,39 +1,20 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
-import { idbClear } from "../offline/idb";
-import { outbox, startOutboxSync, useOutbox } from "../offline/outbox";
-import { dateTime } from "../lib/format";
+import { roleName } from "../lib/moduleCatalog";
 import { clearCachedMe, useSession } from "../lib/session";
-import { Modal } from "./Modal";
+import { activeModules, capitalize, locationWord, visiblePages, type VisiblePage } from "../modules/registry";
+import { idbClear } from "../offline/idb";
 
-interface NavItem {
-  to: string;
-  label: string;
-  icon: string;
-  need?: "manager" | "admin";
-}
-
-const NAV: NavItem[] = [
-  { to: "/register", label: "Register", icon: "🛒" },
-  { to: "/sales", label: "Sales", icon: "🧾" },
-  { to: "/inventory", label: "Inventory", icon: "📦", need: "manager" },
-  { to: "/reports", label: "Reports", icon: "📊", need: "manager" },
-  { to: "/products", label: "Products", icon: "🏷️", need: "admin" },
-  { to: "/settings", label: "Settings", icon: "⚙️", need: "admin" },
-];
-
+/** App shell: sidebar with the nav of the turned-on modules the user may see, store picker, module status widgets. */
 export function Layout() {
-  const { me, stores, store, business, can, setStoreId } = useSession();
+  const { me, stores, store, business, can, modules, setStoreId } = useSession();
   const { signOut, offline, busy } = useAuth();
   const qc = useQueryClient();
-  const pending = useOutbox();
-  const [showOutbox, setShowOutbox] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
 
   useEffect(() => {
-    startOutboxSync(() => void qc.invalidateQueries({ queryKey: ["sales"] }));
     const up = () => setOnline(true);
     const down = () => setOnline(false);
     window.addEventListener("online", up);
@@ -42,18 +23,28 @@ export function Layout() {
       window.removeEventListener("online", up);
       window.removeEventListener("offline", down);
     };
-  }, [qc]);
+  }, []);
+
+  // Status widgets (e.g. the sales outbox) run for every module on in any of the user's businesses, so offline
+  // work of another business keeps syncing.
+  const statusModules = useMemo(
+    () => activeModules([...new Set(me.businesses.flatMap((b) => b.modules ?? ["retail"]))]).filter((m) => m.TopbarStatus),
+    [me.businesses],
+  );
 
   const doSignOut = async () => {
-    if (pending.length && !confirm(`${pending.length} sale(s) haven't synced yet. They stay on this device and sync after the next sign-in. Sign out?`)) return;
+    const warnings = statusModules.map((m) => m.signOutWarning?.()).filter(Boolean);
+    if (warnings.length && !confirm(`${warnings.join("\n")}\nSign out?`)) return;
     clearCachedMe();
     qc.clear();
     await signOut();
-    if (!pending.length) void idbClear();
+    if (!warnings.length) void idbClear();
   };
 
-  const visible = NAV.filter((n) => !n.need || can[n.need]);
-  const failed = pending.filter((p) => p.failed).length;
+  const pages = visiblePages(modules, can).filter((p) => p.nav);
+  const groups = groupByModule(pages);
+  const where = capitalize(locationWord(modules));
+  const roles = store ? (can.admin ? [store.role] : store.roles?.length ? store.roles : [store.role]) : [];
 
   return (
     <div className="shell">
@@ -63,20 +54,35 @@ export function Layout() {
           <span className="brand-name">{business?.name ?? "POS"}</span>
         </div>
         <nav>
-          {visible.map((n) => (
-            <NavLink key={n.to} to={n.to} className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
-              <span className="nav-icon" aria-hidden>
-                {n.icon}
-              </span>
-              {n.label}
-            </NavLink>
+          {groups.map(([name, items]) => (
+            <div key={name} className="nav-group">
+              {groups.length > 1 && <div className="nav-heading">{name}</div>}
+              {items.map((n) => (
+                <NavLink key={n.path} to={`/${n.path.replace(/\/\*$/, "")}`} className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
+                  <span className="nav-icon" aria-hidden>
+                    {n.nav!.icon}
+                  </span>
+                  {n.nav!.label}
+                </NavLink>
+              ))}
+            </div>
           ))}
+          {can.admin && (
+            <div className="nav-group">
+              <NavLink to="/settings" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
+                <span className="nav-icon" aria-hidden>
+                  ⚙️
+                </span>
+                Settings
+              </NavLink>
+            </div>
+          )}
         </nav>
         <div className="sidebar-foot">
           <div className="user" title={me.user.email}>
             {me.user.name || me.user.email}
           </div>
-          {business && <div className="muted small">{business.limits.name} plan</div>}
+          {business && <div className="muted small">{business.plan === "pro" ? "Pro" : "Free"} plan</div>}
           <button className="link" onClick={doSignOut} disabled={busy}>
             Sign out
           </button>
@@ -85,9 +91,9 @@ export function Layout() {
       <div className="main">
         <header className="topbar">
           <label className="store-picker">
-            <span className="muted small">Store</span>
+            <span className="muted small">{where}</span>
             <select value={store?.id ?? ""} onChange={(e) => setStoreId(e.target.value)} disabled={stores.length < 2}>
-              {stores.length === 0 && <option value="">No store</option>}
+              {stores.length === 0 && <option value="">No {where.toLowerCase()}</option>}
               {stores.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} {s.code ? `(${s.code})` : ""}
@@ -95,56 +101,28 @@ export function Layout() {
               ))}
             </select>
           </label>
-          {store && <span className="badge">{store.role}</span>}
+          {roles.map((r) => (
+            <span key={r} className="badge" data-testid="role-badge">
+              {roleName(r)}
+            </span>
+          ))}
           <div className="spacer" />
           {(!online || offline) && <span className="badge danger">Offline</span>}
-          {pending.length > 0 && (
-            <button className={`badge ${failed ? "danger" : "warn"} clickable`} onClick={() => setShowOutbox(true)}>
-              {pending.length - failed > 0 && `${pending.length - failed} sale${pending.length - failed === 1 ? "" : "s"} pending sync`}
-              {failed > 0 && ` ${failed} failed`}
-            </button>
-          )}
+          {statusModules.map((m) => {
+            const S = m.TopbarStatus!;
+            return <S key={m.id} />;
+          })}
         </header>
         <main className="content">
           <Outlet />
         </main>
       </div>
-      {showOutbox && (
-        <Modal title="Sales waiting to sync" onClose={() => setShowOutbox(false)} wide>
-          <p className="muted">
-            These sales were taken while the server was unreachable. They are retried automatically. Sales the server
-            rejected are marked failed — review and discard them once handled.
-          </p>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Queued</th>
-                <th>Lines</th>
-                <th>Attempts</th>
-                <th>Status</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {pending.map((p) => (
-                <tr key={p.sale.id}>
-                  <td>{dateTime(p.queuedAt)}</td>
-                  <td>{p.sale.lines.length}</td>
-                  <td>{p.attempts}</td>
-                  <td>{p.failed ? <span className="error-text">Failed: {p.lastError}</span> : p.lastError ?? "Pending"}</td>
-                  <td>
-                    {p.failed && (
-                      <button className="danger small" onClick={() => confirm("Discard this sale?") && outbox.discard(p.sale.id)}>
-                        Discard
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Modal>
-      )}
     </div>
   );
+}
+
+function groupByModule(pages: VisiblePage[]): [string, VisiblePage[]][] {
+  const out = new Map<string, VisiblePage[]>();
+  for (const p of pages) out.set(p.module.name, [...(out.get(p.module.name) ?? []), p]);
+  return [...out];
 }

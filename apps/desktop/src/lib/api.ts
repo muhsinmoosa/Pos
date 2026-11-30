@@ -1,4 +1,5 @@
 import { ApiError, PosClient } from "@pos/api-client";
+import { limitName } from "./moduleCatalog";
 
 export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8080").replace(/\/$/, "");
 
@@ -56,10 +57,9 @@ export function errorMessage(e: unknown): string {
 }
 
 export function planLimitText(limit?: string, max?: number): string {
-  const what = limit === "stores" ? "store" : limit === "active_products" ? "active product" : "item";
-  return max != null
-    ? `The Free plan allows ${max} ${what}${max === 1 ? "" : "s"}. Upgrade to Pro for unlimited ${what}s.`
-    : "You've reached your plan limit. Upgrade to Pro to continue.";
+  const what = limit ? limitName(limit) : "";
+  if (what && max != null) return `${what}: your plan allows up to ${max}. Upgrade to Pro for no limit.`;
+  return what ? `${what}: you've reached your plan's limit. Upgrade to Pro to add more.` : "You've reached your plan limit. Upgrade to Pro to continue.";
 }
 
 export const isPlanLimit = (e: unknown): e is ApiError => e instanceof ApiError && e.body.error === "plan_limit";

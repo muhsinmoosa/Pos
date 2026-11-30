@@ -105,7 +105,11 @@ ${r.footer ? `<hr><div class="c">${esc(r.footer).replace(/\n/g, "<br>")}</div>` 
 
 /** Print via the Electron bridge (silent to the default printer), or a hidden iframe in the browser. */
 export async function printReceipt(r: ReceiptData, opts?: { silent?: boolean }): Promise<void> {
-  const html = receiptHtml(r);
+  return printHtml(receiptHtml(r), opts);
+}
+
+/** Prints a self-contained HTML document (receipt, guest folio…) on the receipt/default printer. */
+export async function printHtml(html: string, opts?: { silent?: boolean }): Promise<void> {
   if (window.pos) {
     const res = await window.pos.printReceipt(html, { silent: opts?.silent ?? true });
     if (!res.ok) throw new Error(res.error || "Printing failed");
@@ -120,3 +124,6 @@ export async function printReceipt(r: ReceiptData, opts?: { silent?: boolean }):
   frame.contentWindow?.print();
   setTimeout(() => frame.remove(), 1000);
 }
+
+/** Escapes text for the printed HTML documents. */
+export const escapeHtml = esc;

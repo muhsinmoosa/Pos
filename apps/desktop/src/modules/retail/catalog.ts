@@ -1,7 +1,7 @@
 import type { CatalogItem } from "@pos/api-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, errorMessage } from "../lib/api";
-import { idbGet, idbSet } from "./idb";
+import { api, errorMessage } from "../../lib/api";
+import { idbGet, idbSet } from "../../offline/idb";
 
 // Store catalog cached in IndexedDB so the register can search and scan without the network.
 // Sync: full load on first use and every FULL_MS (to drop products that were deactivated), and
@@ -24,7 +24,7 @@ const key = (sid: string) => `catalog:${sid}`;
 async function fetchAll(sid: string, updatedSince?: string): Promise<CatalogItem[]> {
   const out: CatalogItem[] = [];
   for (let offset = 0; ; offset += PAGE) {
-    const page = await api.catalog(sid, { updatedSince, limit: PAGE, offset });
+    const page = await api.retail.catalog(sid, { updatedSince, limit: PAGE, offset });
     out.push(...page.items);
     if (page.items.length < PAGE || out.length >= page.total) break;
   }

@@ -1,14 +1,14 @@
 import type { PaymentMethod, Sale } from "@pos/api-client";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Modal } from "../components/Modal";
-import { ErrorBanner } from "../components/Notices";
-import { Pager } from "../components/Pager";
-import { PrintButton } from "../components/Receipt";
-import { api, uuid } from "../lib/api";
-import { dateTime, isFractionalUnit, isoDate, money, qty, roundQty } from "../lib/format";
-import { methodLabel, receiptFromSale } from "../lib/receipt";
-import { useSession } from "../lib/session";
+import { Modal } from "../../components/Modal";
+import { ErrorBanner } from "../../components/Notices";
+import { Pager } from "../../components/Pager";
+import { PrintButton } from "../../components/Receipt";
+import { api, uuid } from "../../lib/api";
+import { dateTime, isFractionalUnit, isoDate, money, qty, roundQty } from "../../lib/format";
+import { methodLabel, receiptFromSale } from "../../lib/receipt";
+import { useSession } from "../../lib/session";
 
 const LIMIT = 50;
 
@@ -37,7 +37,7 @@ export function SalesPage() {
   // from/to are calendar dates (YYYY-MM-DD) in the store's timezone, inclusive.
   const sales = useQuery({
     queryKey: ["sales", sid, from, to, search, offset],
-    queryFn: () => api.sales(sid, { from: from || undefined, to: to || undefined, q: search || undefined, limit: LIMIT, offset }),
+    queryFn: () => api.retail.sales(sid, { from: from || undefined, to: to || undefined, q: search || undefined, limit: LIMIT, offset }),
     enabled: !!sid,
     placeholderData: keepPreviousData,
   });
@@ -103,7 +103,7 @@ export function SalesPage() {
 
 function SaleDetail({ sid, id, onClose }: { sid: string; id: string; onClose: () => void }) {
   const { store, business, currency } = useSession();
-  const sale = useQuery({ queryKey: ["sale", sid, id], queryFn: () => api.sale(sid, id) });
+  const sale = useQuery({ queryKey: ["sale", sid, id], queryFn: () => api.retail.sale(sid, id) });
   const [refunding, setRefunding] = useState(false);
   const s = sale.data;
   const m = (v: number) => money(v, currency);
@@ -245,7 +245,7 @@ function RefundDialog({ sid, sale, onClose }: { sid: string; sale: Sale; onClose
   const invalid = parsed.some((p) => !p.ok);
 
   const m = useMutation({
-    mutationFn: () => api.refund(sid, sale.id, { id: refundId, lines, method, reason: reason.trim() || undefined, restock }),
+    mutationFn: () => api.retail.refund(sid, sale.id, { id: refundId, lines, method, reason: reason.trim() || undefined, restock }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["sale", sid, sale.id] });
       void qc.invalidateQueries({ queryKey: ["sales", sid] });

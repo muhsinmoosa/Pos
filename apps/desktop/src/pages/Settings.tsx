@@ -1,16 +1,19 @@
-import type { Business, Member, PlanInfo, Store } from "@pos/api-client";
+import type { Business, Member, ModuleId, Store, StoreRole } from "@pos/api-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { Modal } from "../components/Modal";
-import { ErrorBanner, UpgradeNotice, UsageBadge } from "../components/Notices";
+import { ErrorBanner, LimitNotice, UpgradeNotice, UsageBadge } from "../components/Notices";
 import { api, isPlanLimit } from "../lib/api";
 import { dateTime, localTimezone } from "../lib/format";
+import { limitModule, limitName, roleName, rolesFor, useModuleCatalog } from "../lib/moduleCatalog";
 import { useSession } from "../lib/session";
+import { activeModules, capitalize, locationWord, moduleById } from "../modules/registry";
 
 export function SettingsPage() {
-  const { business } = useSession();
+  const { business, modules } = useSession();
   if (!business) return <div className="empty">No business.</div>;
+  const moduleTabs = activeModules(modules).flatMap((m) => (m.settings ? [m.settings] : []));
   return (
     <div className="page">
       <div className="page-head">
@@ -18,9 +21,15 @@ export function SettingsPage() {
         <span className="muted">{business.name}</span>
       </div>
       <nav className="tabs">
-        <NavLink to="stores">Stores</NavLink>
+        <NavLink to="stores">{capitalize(locationWord(modules, true))}</NavLink>
         <NavLink to="staff">Staff</NavLink>
         <NavLink to="business">Business</NavLink>
+        {business.role && <NavLink to="modules">Modules</NavLink>}
+        {moduleTabs.map((t) => (
+          <NavLink key={t.path} to={`m/${t.path}`}>
+            {t.label}
+          </NavLink>
+        ))}
         <NavLink to="plan">Plan</NavLink>
       </nav>
       <Routes>
@@ -28,6 +37,10 @@ export function SettingsPage() {
         <Route path="stores" element={<StoresTab business={business} />} />
         <Route path="staff" element={<StaffTab business={business} />} />
         <Route path="business" element={<BusinessTab business={business} />} />
+        {business.role && <Route path="modules" element={<ModulesTab business={business} />} />}
+        {moduleTabs.map((t) => (
+          <Route key={t.path} path={`m/${t.path}`} element={t.element} />
+        ))}
         <Route path="plan" element={<PlanTab business={business} />} />
       </Routes>
     </div>
@@ -37,21 +50,21 @@ export function SettingsPage() {
 // ---------- Stores ----------
 
 function StoresTab({ business }: { business: Business }) {
-  const { reloadMe } = useSession();
+  const { reloadMe, modules } = useSession();
   const stores = useQuery({ queryKey: ["stores", business.id], queryFn: () => api.stores(business.id) });
   const [editing, setEditing] = useState<Store | "new" | null>(null);
-  const atLimit = business.limits.maxStores != null && business.usage.stores >= business.limits.maxStores;
+  const word = locationWord(modules);
 
   return (
     <section>
       <div className="section-head">
-        <UsageBadge business={business} kind="stores" />
+        <UsageBadge business={business} limit="stores" />
         <div className="spacer" />
         <button className="primary" onClick={() => setEditing("new")}>
-          + Add store
+          + Add {word}
         </button>
       </div>
-      {atLimit && <UpgradeNotice limit="stores" max={business.limits.maxStores ?? undefined} />}
+      <LimitNotice business={business} limit="stores" />
       <ErrorBanner error={stores.error} />
       <table className="table">
         <thead>
@@ -108,6 +121,8 @@ function StoreForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const { modules } = useSession();
+  const word = locationWord(modules);
   const [f, setF] = useState({
     name: store?.name ?? "",
     code: store?.code ?? "",
@@ -125,7 +140,7 @@ function StoreForm({
   });
   return (
     <Modal
-      title={store ? `Edit ${store.name}` : "Add store"}
+      title={store ? `Edit ${store.name}` : `Add ${word}`}
       onClose={onClose}
       footer={
         <>
@@ -179,27 +194,18 @@ function StoreForm({
 // ---------- Staff ----------
 
 function StaffTab({ business }: { business: Business }) {
-  const { stores, store } = useSession();
+  const { stores, store, modules } = useSession();
   const businessStores = stores.filter((s) => s.businessId === business.id);
-  const [sid, setSid] = useState(store?.id ?? businessStores[0]?.id ?? "");
+  const [sid, setSid] = useState(store?.businessId === business.id ? store.id : businessStores[0]?.id ?? "");
   const isBizAdmin = !!business.role;
+  const word = locationWord(modules);
 
   return (
     <div className="grid2 top">
-      {isBizAdmin && (
-        <MembersPanel
-          title="Business admins"
-          help="Admins manage all stores, products, staff and settings."
-          queryKey={["bizMembers", business.id]}
-          load={() => api.businessMembers(business.id)}
-          add={(email) => api.addBusinessMember(business.id, email, "admin")}
-          remove={(uid) => api.removeBusinessMember(business.id, uid)}
-          roles={["admin"]}
-        />
-      )}
+      {isBizAdmin && <BusinessAdminsPanel business={business} />}
       <div>
         <label className="field">
-          <span>Store</span>
+          <span>{capitalize(word)}</span>
           <select value={sid} onChange={(e) => setSid(e.target.value)}>
             {businessStores.map((s) => (
               <option key={s.id} value={s.id}>
@@ -208,58 +214,33 @@ function StaffTab({ business }: { business: Business }) {
             ))}
           </select>
         </label>
-        {sid && (
-          <MembersPanel
-            key={sid}
-            title="Store staff"
-            help="Managers handle inventory and reports; cashiers use the register and see sales."
-            queryKey={["storeMembers", sid]}
-            load={() => api.storeMembers(sid)}
-            add={(email, role) => api.addStoreMember(sid, email, role as "manager" | "cashier")}
-            remove={(uid) => api.removeStoreMember(sid, uid)}
-            roles={["cashier", "manager"]}
-          />
-        )}
+        {sid && <StoreStaffPanel key={sid} sid={sid} />}
       </div>
     </div>
   );
 }
 
-function MembersPanel({
-  title,
-  help,
-  queryKey,
-  load,
-  add,
-  remove,
-  roles,
-}: {
-  title: string;
-  help: string;
-  queryKey: string[];
-  load: () => Promise<Member[]>;
-  add: (email: string, role: string) => Promise<Member>;
-  remove: (uid: string) => Promise<void>;
-  roles: string[];
-}) {
+function BusinessAdminsPanel({ business }: { business: Business }) {
   const qc = useQueryClient();
   const { me } = useSession();
-  const members = useQuery({ queryKey, queryFn: load });
+  const queryKey = ["bizMembers", business.id];
+  const members = useQuery({ queryKey, queryFn: () => api.businessMembers(business.id) });
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState(roles[0]);
   const addM = useMutation({
-    mutationFn: () => add(email.trim(), role),
+    mutationFn: () => api.addBusinessMember(business.id, email.trim(), "admin"),
     onSuccess: () => {
       setEmail("");
       void qc.invalidateQueries({ queryKey });
     },
   });
-  const removeM = useMutation({ mutationFn: remove, onSuccess: () => qc.invalidateQueries({ queryKey }) });
-
+  const removeM = useMutation({
+    mutationFn: (uid: string) => api.removeBusinessMember(business.id, uid),
+    onSuccess: () => qc.invalidateQueries({ queryKey }),
+  });
   return (
     <section className="panel">
-      <h2>{title}</h2>
-      <p className="muted small">{help}</p>
+      <h2>Business admins</h2>
+      <p className="muted small">Admins manage every location, the turned-on modules, staff and settings.</p>
       <form
         className="row"
         onSubmit={(e) => {
@@ -268,15 +249,8 @@ function MembersPanel({
         }}
       >
         <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" required />
-        {roles.length > 1 && (
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
-            {roles.map((r) => (
-              <option key={r}>{r}</option>
-            ))}
-          </select>
-        )}
         <button className="primary" disabled={addM.isPending}>
-          Add
+          Add admin
         </button>
       </form>
       <p className="muted small">They sign in with this email; the account is linked on first sign-in.</p>
@@ -286,32 +260,217 @@ function MembersPanel({
           {members.data?.map((mb) => (
             <tr key={mb.userId}>
               <td>
-                <div className="strong">{mb.name || mb.email}</div>
-                {mb.name && <div className="muted small">{mb.email}</div>}
+                <PersonCell mb={mb} />
               </td>
               <td>
-                <span className="badge">{mb.role}</span>
+                <span className="badge">{roleName(mb.role)}</span>
               </td>
               <td className="muted small">{dateTime(mb.createdAt)}</td>
               <td>
                 {mb.role !== "owner" && mb.userId !== me.user.id && (
-                  <button
-                    className="small danger"
-                    onClick={() => confirm(`Remove ${mb.email}?`) && removeM.mutate(mb.userId)}
-                  >
+                  <button className="small danger" onClick={() => confirm(`Remove ${mb.email}?`) && removeM.mutate(mb.userId)}>
                     Remove
                   </button>
                 )}
               </td>
             </tr>
           ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function PersonCell({ mb }: { mb: Member }) {
+  return (
+    <>
+      <div className="strong">{mb.name || mb.email}</div>
+      {mb.name && <div className="muted small">{mb.email}</div>}
+    </>
+  );
+}
+
+/** Store staff: each person holds one or more roles (core manager + the turned-on modules' roles). */
+function StoreStaffPanel({ sid }: { sid: string }) {
+  const qc = useQueryClient();
+  const { me, modules } = useSession();
+  const catalog = useModuleCatalog();
+  const roles = rolesFor(modules, catalog);
+  const queryKey = ["storeMembers", sid];
+  const members = useQuery({ queryKey, queryFn: () => api.storeMembers(sid) });
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<StoreRole>(roles.find((r) => !r.elevated)?.id ?? roles[0]?.id ?? "manager");
+  const refresh = () => qc.invalidateQueries({ queryKey });
+  const addM = useMutation({
+    mutationFn: ({ email, role }: { email: string; role: StoreRole }) => api.addStoreMember(sid, email, role),
+    onSuccess: () => {
+      setEmail("");
+      void refresh();
+    },
+  });
+  const removeM = useMutation({
+    mutationFn: ({ uid, role }: { uid: string; role?: StoreRole }) => api.removeStoreMember(sid, uid, role),
+    onSuccess: refresh,
+  });
+  const known = new Set(roles.map((r) => r.id));
+
+  return (
+    <section className="panel">
+      <h2>Staff here</h2>
+      <ul className="role-help muted small">
+        {roles.map((r) => (
+          <li key={r.id}>
+            <strong>{r.name}</strong>: {r.description}
+          </li>
+        ))}
+      </ul>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (email.trim()) addM.mutate({ email: email.trim(), role });
+        }}
+      >
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" required />
+        <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
+          {roles.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        <button className="primary" disabled={addM.isPending}>
+          Add
+        </button>
+      </form>
+      <p className="muted small">They sign in with this email. Adding someone who is already here gives them one more role.</p>
+      <ErrorBanner error={addM.error ?? removeM.error ?? members.error} />
+      <table className="table compact">
+        <tbody>
+          {members.data?.map((mb) => {
+            const held = (mb.roles?.length ? mb.roles : [mb.role]) as string[];
+            const isBizRole = held.some((r) => r === "owner" || r === "admin");
+            const addable = roles.filter((r) => !held.includes(r.id));
+            const self = mb.userId === me.user.id;
+            return (
+              <tr key={mb.userId}>
+                <td>
+                  <PersonCell mb={mb} />
+                </td>
+                <td>
+                  <div className="chips">
+                    {held.map((r) => (
+                      <span key={r} className={`chip${known.has(r) || isBizRole ? "" : " muted"}`} data-testid="role-chip">
+                        {roleName(r, catalog)}
+                        {!isBizRole && !self && held.length > 1 && (
+                          <button
+                            className="chip-x"
+                            aria-label={`Remove ${roleName(r, catalog)} role`}
+                            disabled={removeM.isPending}
+                            onClick={() => removeM.mutate({ uid: mb.userId, role: r })}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                    {!isBizRole && addable.length > 0 && (
+                      <select
+                        className="chip-add"
+                        value=""
+                        aria-label="Add role"
+                        disabled={addM.isPending}
+                        onChange={(e) => e.target.value && addM.mutate({ email: mb.email, role: e.target.value })}
+                      >
+                        <option value="">+ role</option>
+                        {addable.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </td>
+                <td>
+                  {!isBizRole && !self && (
+                    <button
+                      className="small danger"
+                      onClick={() => confirm(`Remove ${mb.email} from this ${locationWord(modules)}?`) && removeM.mutate({ uid: mb.userId })}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
           {members.data?.length === 0 && (
             <tr>
-              <td className="empty">No members yet.</td>
+              <td className="empty">No staff yet.</td>
             </tr>
           )}
         </tbody>
       </table>
+    </section>
+  );
+}
+
+// ---------- Modules ----------
+
+function ModulesTab({ business }: { business: Business }) {
+  const { reloadMe } = useSession();
+  const catalog = useModuleCatalog();
+  const [err, setErr] = useState<unknown>(null);
+  const toggle = useMutation({
+    mutationFn: ({ id, on }: { id: ModuleId; on: boolean }) =>
+      on ? api.enableModule(business.id, id) : api.disableModule(business.id, id),
+    onSuccess: () => {
+      setErr(null);
+      void reloadMe();
+    },
+    onError: setErr,
+  });
+  const enabled = business.modules ?? [];
+  return (
+    <section>
+      <p className="muted">
+        Turn on what this business does. Turning a module off hides its screens and keeps its data; a business keeps at
+        least one module on.
+      </p>
+      <ErrorBanner error={err} />
+      <div className="module-cards">
+        {catalog
+          .filter((m) => m.id !== "core")
+          .map((info) => {
+            const app = moduleById(info.id);
+            const on = enabled.includes(info.id as ModuleId);
+            const last = on && enabled.length <= 1;
+            return (
+              <div key={info.id} className={`module-card${on ? " active" : ""}`} data-testid={`module-${info.id}`}>
+                <div className="module-icon">{app?.onboarding?.icon ?? "🧩"}</div>
+                <div className="grow">
+                  <div className="strong">
+                    {app?.onboarding?.title ?? info.name} {on && <span className="badge ok">On</span>}
+                  </div>
+                  <div className="muted small">{app?.onboarding?.blurb ?? info.description}</div>
+                  {!app && <div className="warn-text small">Not available in this app version yet.</div>}
+                </div>
+                <button
+                  className={on ? "danger" : "primary"}
+                  disabled={toggle.isPending || last || (!on && !app)}
+                  title={last ? "A business keeps at least one module on" : undefined}
+                  onClick={() =>
+                    (on ? confirm(`Turn off ${info.name}? Its screens are hidden; data is kept.`) : true) &&
+                    toggle.mutate({ id: info.id as ModuleId, on: !on })
+                  }
+                >
+                  {on ? "Turn off" : "Turn on"}
+                </button>
+              </div>
+            );
+          })}
+      </div>
     </section>
   );
 }
@@ -380,32 +539,46 @@ function BusinessTab({ business }: { business: Business }) {
 
 function PlanTab({ business }: { business: Business }) {
   const plans = useQuery({ queryKey: ["plans"], queryFn: () => api.plans(), staleTime: Infinity });
-  const fmt = (v: number | null) => (v == null ? "Unlimited" : String(v));
+  const catalog = useModuleCatalog();
+  const { modules } = useSession();
+  const fmt = (v: number | null | undefined) => (v == null ? "Unlimited" : String(v));
+  // Limits of the core and the turned-on modules, in catalog order (then any others the server sends).
+  const relevant = (keys: string[]) => {
+    const order = catalog.flatMap((m) => m.limits.map((l) => l.key));
+    return keys
+      .filter((k) => {
+        const mod = limitModule(k);
+        return mod === "core" || modules.includes(mod as ModuleId);
+      })
+      .sort((a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
+  };
+  const list = plans.data ?? [{ id: business.plan, name: business.plan === "pro" ? "Pro" : "Free", limits: business.limits }];
   return (
     <section>
       <ErrorBanner error={plans.error} />
       <div className="plans">
-        {(plans.data ?? fallbackPlans).map((p) => {
+        {list.map((p) => {
           const current = p.id === business.plan;
+          const keys = relevant(Object.keys(p.limits ?? {}));
           return (
-            <div key={p.id} className={`plan-card${current ? " current" : ""}`}>
+            <div key={p.id} className={`plan-card${current ? " current" : ""}`} data-testid={`plan-${p.id}`}>
               <div className="plan-name">
                 {p.name} {current && <span className="badge ok">Current plan</span>}
               </div>
               <ul>
-                <li>
-                  <strong>{fmt(p.maxStores)}</strong> store{p.maxStores === 1 ? "" : "s"}
-                </li>
-                <li>
-                  <strong>{fmt(p.maxActiveProducts)}</strong> active products
-                </li>
-                <li>Register, inventory, sales, refunds and daily reports</li>
+                {keys.map((k) => (
+                  <li key={k}>
+                    <strong>{fmt(p.limits[k])}</strong> {limitName(k, catalog).toLowerCase()}
+                  </li>
+                ))}
+                <li>Every screen of the modules you turn on</li>
                 <li>Desktop (Windows, macOS, Linux), web and mobile apps</li>
               </ul>
               {current && (
                 <div className="usage">
-                  <UsageBar label="Stores" used={business.usage.stores} max={p.maxStores} />
-                  <UsageBar label="Active products" used={business.usage.activeProducts} max={p.maxActiveProducts} />
+                  {relevant(Object.keys({ ...business.limits, ...business.usage })).map((k) => (
+                    <UsageBar key={k} label={limitName(k, catalog)} used={business.usage?.[k] ?? 0} max={business.limits?.[k] ?? null} />
+                  ))}
                 </div>
               )}
               {!current && p.id === "pro" && (
@@ -421,11 +594,6 @@ function PlanTab({ business }: { business: Business }) {
     </section>
   );
 }
-
-const fallbackPlans: PlanInfo[] = [
-  { id: "free", name: "Free", maxStores: 1, maxActiveProducts: 100 },
-  { id: "pro", name: "Pro", maxStores: null, maxActiveProducts: null },
-];
 
 function UsageBar({ label, used, max }: { label: string; used: number; max: number | null }) {
   const pct = max ? Math.min(100, (used / max) * 100) : 0;

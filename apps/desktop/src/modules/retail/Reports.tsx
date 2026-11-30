@@ -1,17 +1,17 @@
 import type { PaymentMethod } from "@pos/api-client";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { ErrorBanner } from "../components/Notices";
-import { api } from "../lib/api";
-import { isoDate, money, qty } from "../lib/format";
-import { methodLabel } from "../lib/receipt";
-import { useSession } from "../lib/session";
+import { ErrorBanner } from "../../components/Notices";
+import { api } from "../../lib/api";
+import { isoDate, money, qty } from "../../lib/format";
+import { methodLabel } from "../../lib/receipt";
+import { useSession } from "../../lib/session";
 
 export function ReportsPage() {
   const { store, currency } = useSession();
   const sid = store?.id ?? "";
   const [date, setDate] = useState(isoDate(new Date(), store?.timezone));
-  const r = useQuery({ queryKey: ["daily", sid, date], queryFn: () => api.dailyReport(sid, date), enabled: !!sid });
+  const r = useQuery({ queryKey: ["daily", sid, date], queryFn: () => api.retail.dailyReport(sid, date), enabled: !!sid });
   const m = (v: number) => money(v, currency);
   if (!store) return <div className="empty">Select a store.</div>;
   const d = r.data;

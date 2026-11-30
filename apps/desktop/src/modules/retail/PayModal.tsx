@@ -1,8 +1,8 @@
 import { parseMoney, toMoneyInput, type PaymentInput, type PaymentMethod } from "@pos/api-client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Modal } from "../components/Modal";
-import { money } from "../lib/format";
-import { methodLabel } from "../lib/receipt";
+import { Modal } from "../../components/Modal";
+import { money } from "../../lib/format";
+import { methodLabel } from "../../lib/receipt";
 
 const METHODS: PaymentMethod[] = ["cash", "card", "upi", "other"];
 

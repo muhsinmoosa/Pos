@@ -1,12 +1,12 @@
 import { parseMoney, toMoneyInput, type AdjustmentReason, type InventoryItem } from "@pos/api-client";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Modal } from "../components/Modal";
-import { ErrorBanner } from "../components/Notices";
-import { Pager } from "../components/Pager";
-import { api } from "../lib/api";
-import { dateTime, isFractionalUnit, money, qty, roundQty } from "../lib/format";
-import { useSession } from "../lib/session";
+import { Modal } from "../../components/Modal";
+import { ErrorBanner } from "../../components/Notices";
+import { Pager } from "../../components/Pager";
+import { api } from "../../lib/api";
+import { dateTime, isFractionalUnit, money, qty, roundQty } from "../../lib/format";
+import { useSession } from "../../lib/session";
 
 const LIMIT = 50;
 
@@ -36,7 +36,7 @@ export function InventoryPage() {
 
   const inv = useQuery({
     queryKey: ["inventory", sid, search, lowStock, offset],
-    queryFn: () => api.inventory(sid, { q: search || undefined, lowStock: lowStock || undefined, limit: LIMIT, offset }),
+    queryFn: () => api.retail.inventory(sid, { q: search || undefined, lowStock: lowStock || undefined, limit: LIMIT, offset }),
     enabled: !!sid,
     placeholderData: keepPreviousData,
   });
@@ -140,7 +140,7 @@ function AdjustDialog({ sid, item, onClose }: { sid: string; item: InventoryItem
   const after = !valid ? null : reason === "count" ? n : roundQty(item.quantity + (body().change ?? 0));
 
   const m = useMutation({
-    mutationFn: () => api.adjustStock(sid, { productId: item.product.id, reason, note: note.trim() || undefined, ...body() }),
+    mutationFn: () => api.retail.adjustStock(sid, { productId: item.product.id, reason, note: note.trim() || undefined, ...body() }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["inventory", sid] });
       onClose();
@@ -213,7 +213,7 @@ function SettingsDialog({
   const [reorder, setReorder] = useState(String(item.reorderLevel));
   const [err, setErr] = useState<string | null>(null);
   const m = useMutation({
-    mutationFn: (s: { priceOverride: number | null; reorderLevel: number }) => api.updateStockSettings(sid, item.product.id, s),
+    mutationFn: (s: { priceOverride: number | null; reorderLevel: number }) => api.retail.updateStockSettings(sid, item.product.id, s),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["inventory", sid] });
       onClose();
@@ -273,7 +273,7 @@ function HistoryDialog({
   timezone: string;
   onClose: () => void;
 }) {
-  const mv = useQuery({ queryKey: ["movements", sid, item.product.id], queryFn: () => api.movements(sid, item.product.id) });
+  const mv = useQuery({ queryKey: ["movements", sid, item.product.id], queryFn: () => api.retail.movements(sid, item.product.id) });
   return (
     <Modal title={`Stock history — ${item.product.name}`} onClose={onClose} wide>
       <ErrorBanner error={mv.error} />

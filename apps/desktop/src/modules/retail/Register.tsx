@@ -1,14 +1,14 @@
 import { estimateLine, parseMoney, toMoneyInput, type CatalogItem, type PaymentInput, type SaleInput } from "@pos/api-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Modal } from "../components/Modal";
-import { PrintButton, ReceiptView } from "../components/Receipt";
-import { searchCatalog, useCatalog } from "../offline/catalog";
-import { outbox } from "../offline/outbox";
-import { api, errorMessage, isRetryable, uuid } from "../lib/api";
-import { isFractionalUnit, money, qty, roundQty } from "../lib/format";
-import { printReceipt, receiptFromSale, type ReceiptData } from "../lib/receipt";
-import { useSession } from "../lib/session";
-import { readJSON, writeJSON } from "../lib/storage";
+import { Modal } from "../../components/Modal";
+import { PrintButton, ReceiptView } from "../../components/Receipt";
+import { searchCatalog, useCatalog } from "./catalog";
+import { outbox } from "./outbox";
+import { api, errorMessage, isRetryable, uuid } from "../../lib/api";
+import { isFractionalUnit, money, qty, roundQty } from "../../lib/format";
+import { printReceipt, receiptFromSale, type ReceiptData } from "../../lib/receipt";
+import { useSession } from "../../lib/session";
+import { readJSON, writeJSON } from "../../lib/storage";
 import { PayModal } from "./PayModal";
 
 export interface CartLine {
@@ -120,7 +120,7 @@ export function RegisterPage() {
     // Not in the local cache: ask the server (new product since the last sync).
     if (sid && /^\S+$/.test(code)) {
       try {
-        const page = await api.catalog(sid, { barcode: code, limit: 1 });
+        const page = await api.retail.catalog(sid, { barcode: code, limit: 1 });
         if (page.items[0]) return pick(page.items[0], mult);
       } catch {
         /* offline: fall through */
@@ -205,7 +205,7 @@ export function RegisterPage() {
     };
     let r: ReceiptData;
     try {
-      const sale = await api.createSale(sid, input);
+      const sale = await api.retail.createSale(sid, input);
       r = receiptFromSale(sale, store, business);
     } catch (e) {
       if (!isRetryable(e)) return errorMessage(e);

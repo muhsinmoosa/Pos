@@ -1,15 +1,17 @@
 import { parseMoney, toMoneyInput, type Category, type Product, type ProductInput, type Unit } from "@pos/api-client";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Modal } from "../components/Modal";
-import { ErrorBanner, UpgradeNotice, UsageBadge } from "../components/Notices";
-import { Pager } from "../components/Pager";
-import { api } from "../lib/api";
-import { money, pct } from "../lib/format";
-import { useSession } from "../lib/session";
+import { Modal } from "../../components/Modal";
+import { ErrorBanner, LimitNotice, UsageBadge } from "../../components/Notices";
+import { Pager } from "../../components/Pager";
+import { api } from "../../lib/api";
+import { money, pct } from "../../lib/format";
+import { useSession } from "../../lib/session";
 
 const UNITS: Unit[] = ["each", "kg", "g", "l", "ml"];
 const LIMIT = 50;
+/** Plan limit on active products. */
+const ACTIVE_PRODUCTS = "retail.active_products";
 
 export function ProductsPage() {
   const { business, currency, reloadMe } = useSession();
@@ -34,7 +36,7 @@ export function ProductsPage() {
   const products = useQuery({
     queryKey: ["products", bid, search, active, categoryId, offset],
     queryFn: () =>
-      api.products(bid, {
+      api.retail.products(bid, {
         q: search || undefined,
         active: active === "all" ? undefined : active === "true",
         categoryId: categoryId || undefined,
@@ -44,11 +46,11 @@ export function ProductsPage() {
     enabled: !!bid,
     placeholderData: keepPreviousData,
   });
-  const categories = useQuery({ queryKey: ["categories", bid], queryFn: () => api.categories(bid), enabled: !!bid });
+  const categories = useQuery({ queryKey: ["categories", bid], queryFn: () => api.retail.categories(bid), enabled: !!bid });
   const catName = (id: string | null) => categories.data?.find((c) => c.id === id)?.name ?? "";
 
   const toggleActive = useMutation({
-    mutationFn: (p: Product) => api.updateProduct(bid, p.id, { ...toInput(p), active: !p.active }),
+    mutationFn: (p: Product) => api.retail.updateProduct(bid, p.id, { ...toInput(p), active: !p.active }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["products", bid] });
       void reloadMe();
@@ -56,21 +58,19 @@ export function ProductsPage() {
   });
 
   if (!business) return <div className="empty">No business.</div>;
-  const atLimit =
-    business.limits.maxActiveProducts != null && business.usage.activeProducts >= business.limits.maxActiveProducts;
 
   return (
     <div className="page">
       <div className="page-head">
         <h1>Products</h1>
-        <UsageBadge business={business} kind="products" />
+        <UsageBadge business={business} limit={ACTIVE_PRODUCTS} />
         <div className="spacer" />
         <button onClick={() => setShowCats(true)}>Categories</button>
         <button className="primary" onClick={() => setEditing("new")}>
           + New product
         </button>
       </div>
-      {atLimit && <UpgradeNotice limit="active_products" max={business.limits.maxActiveProducts ?? undefined} />}
+      <LimitNotice business={business} limit={ACTIVE_PRODUCTS} />
       <div className="filters">
         <input className="search" placeholder="Search name, SKU or barcode" value={q} onChange={(e) => setQ(e.target.value)} />
         <select value={active} onChange={(e) => (setActive(e.target.value as typeof active), setOffset(0))}>
@@ -196,10 +196,10 @@ function ProductForm({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const save = useMutation({
-    mutationFn: (input: ProductInput) => (product ? api.updateProduct(bid, product.id, input) : api.createProduct(bid, input)),
+    mutationFn: (input: ProductInput) => (product ? api.retail.updateProduct(bid, product.id, input) : api.retail.createProduct(bid, input)),
     onSuccess: onSaved,
   });
-  const del = useMutation({ mutationFn: () => api.deleteProduct(bid, product!.id), onSuccess: onSaved });
+  const del = useMutation({ mutationFn: () => api.retail.deleteProduct(bid, product!.id), onSuccess: onSaved });
 
   const submit = () => {
     const price = parseMoney(f.price, currency);
@@ -319,12 +319,12 @@ function CategoriesManager({ bid, categories, onClose }: { bid: string; categori
   const [name, setName] = useState("");
   const [edit, setEdit] = useState<{ id: string; name: string } | null>(null);
   const done = () => qc.invalidateQueries({ queryKey: ["categories", bid] });
-  const create = useMutation({ mutationFn: () => api.createCategory(bid, name.trim()), onSuccess: () => (setName(""), done()) });
+  const create = useMutation({ mutationFn: () => api.retail.createCategory(bid, name.trim()), onSuccess: () => (setName(""), done()) });
   const update = useMutation({
-    mutationFn: (c: { id: string; name: string }) => api.updateCategory(bid, c.id, c.name.trim()),
+    mutationFn: (c: { id: string; name: string }) => api.retail.updateCategory(bid, c.id, c.name.trim()),
     onSuccess: () => (setEdit(null), done()),
   });
-  const remove = useMutation({ mutationFn: (id: string) => api.deleteCategory(bid, id), onSuccess: done });
+  const remove = useMutation({ mutationFn: (id: string) => api.retail.deleteCategory(bid, id), onSuccess: done });
 
   return (
     <Modal title="Categories" onClose={onClose}>

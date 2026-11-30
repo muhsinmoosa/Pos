@@ -1,6 +1,7 @@
-import type { Business } from "@pos/api-client";
+import type { Business, LimitKey } from "@pos/api-client";
 import { ApiError } from "@pos/api-client";
 import { errorMessage, isPlanLimit, planLimitText } from "../lib/api";
+import { limitName, useModuleCatalog } from "../lib/moduleCatalog";
 
 export function ErrorBanner({ error }: { error: unknown }) {
   if (!error) return null;
@@ -9,6 +10,7 @@ export function ErrorBanner({ error }: { error: unknown }) {
 }
 
 export function UpgradeNotice({ limit, max }: { limit?: string; max?: number }) {
+  useModuleCatalog(); // re-render with the server's limit names once loaded
   return (
     <div className="banner upgrade">
       <strong>Upgrade to Pro</strong>
@@ -18,23 +20,38 @@ export function UpgradeNotice({ limit, max }: { limit?: string; max?: number }) 
   );
 }
 
-/** "Active products 37 / 100" — shown on limited plans; turns amber near and red at the limit. */
-export function UsageBadge({ business, kind }: { business: Business; kind: "stores" | "products" }) {
-  const used = kind === "stores" ? business.usage.stores : business.usage.activeProducts;
-  const max = kind === "stores" ? business.limits.maxStores : business.limits.maxActiveProducts;
-  const label = kind === "stores" ? "Stores" : "Active products";
+const planName = (b: Business) => (b.plan === "pro" ? "Pro" : b.plan === "free" ? "Free" : b.plan);
+
+/** Usage of one plan limit: used, max (null = unlimited) and whether the limit is reached. */
+export function limitUsage(business: Business, key: LimitKey) {
+  const used = business.usage?.[key] ?? 0;
+  const max = business.limits?.[key] ?? null;
+  return { used, max, atLimit: max != null && used >= max };
+}
+
+/** "Rooms 7 / 10" — any plan limit; turns amber near and red at the limit. */
+export function UsageBadge({ business, limit }: { business: Business; limit: LimitKey }) {
+  const mods = useModuleCatalog();
+  const { used, max } = limitUsage(business, limit);
+  const label = limitName(limit, mods);
   if (max == null)
     return (
       <span className="badge">
-        {label} {used} · {business.limits.name}
+        {label} {used} · {planName(business)}
       </span>
     );
   const level = used >= max ? "danger" : used >= max * 0.8 ? "warn" : "";
   return (
-    <span className={`badge ${level}`} title={`${business.limits.name} plan`}>
+    <span className={`badge ${level}`} title={`${planName(business)} plan`}>
       {label} {used} / {max}
     </span>
   );
+}
+
+/** Shows the upgrade notice when a limit is reached (before the user hits a 402). */
+export function LimitNotice({ business, limit }: { business: Business; limit: LimitKey }) {
+  const { max, atLimit } = limitUsage(business, limit);
+  return atLimit ? <UpgradeNotice limit={limit} max={max ?? undefined} /> : null;
 }
 
 export const isApiStatus = (e: unknown, status: number) => e instanceof ApiError && e.status === status;

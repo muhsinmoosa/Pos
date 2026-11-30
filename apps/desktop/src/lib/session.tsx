@@ -1,4 +1,4 @@
-import type { Business, Me, Store } from "@pos/api-client";
+import type { Business, Me, ModuleId, Store, StoreRole } from "@pos/api-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api";
@@ -8,11 +8,13 @@ const ME_KEY = "pos.me";
 const STORE_KEY = "pos.storeId";
 
 export interface Permissions {
-  /** Business owner/admin (or store owner/admin): sees everything. */
+  /** Business owner/admin: sees everything of the business's turned-on modules. */
   admin: boolean;
   /** Manager or above in the current store. */
   manager: boolean;
   owner: boolean;
+  /** The caller's store roles in the current store (a person may hold several). */
+  roles: ReadonlySet<StoreRole>;
 }
 
 export interface Session {
@@ -23,6 +25,8 @@ export interface Session {
   business: Business | null;
   currency: string;
   pricesIncludeTax: boolean;
+  /** Modules turned on for the current business. */
+  modules: readonly ModuleId[];
   can: Permissions;
   setStoreId: (id: string) => void;
   reloadMe: () => Promise<unknown>;
@@ -71,8 +75,14 @@ export function SessionProvider({ me, children }: { me: Me; children: ReactNode 
 
   const can = useMemo<Permissions>(() => {
     const sr = store?.role;
+    const roles = new Set<StoreRole>(store?.roles ?? []);
     const admin = !!business?.role || sr === "owner" || sr === "admin";
-    return { admin, manager: admin || sr === "manager", owner: business?.role === "owner" || sr === "owner" };
+    return {
+      admin,
+      manager: admin || roles.has("manager") || sr === "manager",
+      owner: business?.role === "owner" || sr === "owner",
+      roles,
+    };
   }, [business, store]);
 
   const reloadMe = useCallback(() => qc.invalidateQueries({ queryKey: ["me"] }), [qc]);
@@ -85,6 +95,8 @@ export function SessionProvider({ me, children }: { me: Me; children: ReactNode 
       business,
       currency: business?.currency ?? "INR",
       pricesIncludeTax: business?.pricesIncludeTax ?? false,
+      // A cached account from before modules existed (offline start-up) was retail-only.
+      modules: business ? business.modules ?? ["retail"] : [],
       can,
       setStoreId,
       reloadMe,

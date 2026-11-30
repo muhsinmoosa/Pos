@@ -4,12 +4,8 @@ import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { errorMessage } from "./lib/api";
 import { SessionProvider, useMeQuery, useSession } from "./lib/session";
-import { InventoryPage } from "./pages/Inventory";
+import { visiblePages } from "./modules/registry";
 import { OnboardingPage } from "./pages/Onboarding";
-import { ProductsPage } from "./pages/Products";
-import { RegisterPage } from "./pages/Register";
-import { ReportsPage } from "./pages/Reports";
-import { SalesPage } from "./pages/Sales";
 import { SettingsPage } from "./pages/Settings";
 import { SignInPage } from "./pages/SignIn";
 
@@ -28,26 +24,37 @@ export function App() {
   return (
     <SessionProvider me={me.data}>
       <HashRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route index element={<Navigate to="/register" replace />} />
-            <Route path="register" element={<RegisterPage />} />
-            <Route path="sales" element={<SalesPage />} />
-            <Route path="inventory" element={<Guard need="manager"><InventoryPage /></Guard>} />
-            <Route path="reports" element={<Guard need="manager"><ReportsPage /></Guard>} />
-            <Route path="products" element={<Guard need="admin"><ProductsPage /></Guard>} />
-            <Route path="settings/*" element={<Guard need="admin"><SettingsPage /></Guard>} />
-            <Route path="*" element={<Navigate to="/register" replace />} />
-          </Route>
-        </Routes>
+        <AppRoutes />
       </HashRouter>
     </SessionProvider>
   );
 }
 
-function Guard({ need, children }: { need: "manager" | "admin"; children: JSX.Element }) {
-  const { can } = useSession();
-  return can[need] ? children : <Navigate to="/register" replace />;
+/** Routes of the turned-on modules the user's roles allow (see modules/registry.ts), plus core Settings. */
+function AppRoutes() {
+  const { modules, can } = useSession();
+  const pages = visiblePages(modules, can);
+  const home = pages.find((p) => p.nav)?.path.replace(/\/\*$/, "") ?? (can.admin ? "settings" : null);
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={home ? <Navigate to={`/${home}`} replace /> : <NoAccess />} />
+        {pages.map((p) => (
+          <Route key={`${p.module.id}:${p.path}`} path={p.path} element={p.element} />
+        ))}
+        {can.admin && <Route path="settings/*" element={<SettingsPage />} />}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}
+
+function NoAccess() {
+  return (
+    <div className="empty">
+      Nothing to show here yet. Ask your manager to give you a role in this location, or to turn on the module you need.
+    </div>
+  );
 }
 
 function Splash({ text, retry }: { text: string; retry?: () => void }) {
