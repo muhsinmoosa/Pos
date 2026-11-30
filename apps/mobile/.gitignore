@@ -13,3 +13,4 @@ ios/
 .env*.local
 npm-debug.*
 expo-env.d.ts
+.test-build/

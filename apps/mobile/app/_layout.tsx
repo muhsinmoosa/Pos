@@ -3,14 +3,17 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { SessionProvider, useSession } from "../src/session";
-import { startOutboxWorker } from "../src/outbox";
+import { startModuleServices } from "../src/modules/services";
+import { loadModuleInfo } from "../src/moduleInfo";
 import { Loading } from "../src/ui";
 import { colors } from "../src/theme";
 
 function RootStack() {
   const { status, me, store } = useSession();
   useEffect(() => {
-    if (status === "ready") startOutboxWorker();
+    if (status !== "ready") return;
+    startModuleServices();
+    loadModuleInfo().catch(() => {});
   }, [status]);
   if (status === "loading") return <Loading />;
 
@@ -28,7 +31,7 @@ function RootStack() {
         <Stack.Screen name="sign-in" options={{ headerShown: false }} />
       </Stack.Protected>
       <Stack.Protected guard={ready && !hasStores}>
-        <Stack.Screen name="onboarding" options={{ title: "Set up your shop" }} />
+        <Stack.Screen name="onboarding" options={{ title: "Set up your business" }} />
       </Stack.Protected>
       <Stack.Protected guard={ready && hasStores && !!store}>
         <Stack.Screen name="(main)" options={{ headerShown: false }} />

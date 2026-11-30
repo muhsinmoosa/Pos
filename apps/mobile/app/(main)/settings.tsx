@@ -1,21 +1,28 @@
 import { useCallback, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
-import type { Member, Store } from "@pos/api-client";
+import type { Member, ModuleId, Store, StoreRole } from "@pos/api-client";
 import { api } from "../../src/api";
 import { useStore } from "../../src/session";
 import { isPlanLimit, planLimitMessage, showError } from "../../src/errors";
 import { UpgradeNotice, UsageBadge } from "../../src/UpgradeNotice";
-import { useOutbox } from "../../src/outbox";
+import { useOutbox } from "../../src/modules/retail/outbox";
+import { planName, roleInfo, roleName, useModuleInfo } from "../../src/moduleInfo";
+import { isBusinessAdmin } from "../../src/roles";
 import { API_URL } from "../../src/config";
 import { Badge, Button, Card, Chips, Field, H2, Muted, Row, s } from "../../src/ui";
 import { colors, space } from "../../src/theme";
 
+/** Limits that apply to the business: core ones ("stores") plus those of modules it has on. */
+const relevantLimit = (key: string, modules: string[]) => !key.includes(".") || modules.includes(key.split(".")[0]);
+
 export default function Settings() {
-  const { me, store, business, refreshMe, selectStore, signOut } = useStore();
+  const { me, store, business, roles, refreshMe, selectStore, signOut } = useStore();
   const bid = store.businessId;
-  const isBizAdmin = business?.role === "owner" || business?.role === "admin";
+  const isBizAdmin = isBusinessAdmin(roles);
   const pending = useOutbox().length;
+  const infos = useModuleInfo();
+  const enabled = business?.modules ?? [];
 
   const [stores, setStores] = useState<Store[]>([]);
   const [storeMembers, setStoreMembers] = useState<Member[]>([]);
@@ -25,8 +32,9 @@ export default function Settings() {
   const [newStore, setNewStore] = useState("");
   const [addingStore, setAddingStore] = useState(false);
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"cashier" | "manager" | "admin">("cashier");
+  const [role, setRole] = useState<string>("");
   const [addingStaff, setAddingStaff] = useState(false);
+  const [togglingModule, setTogglingModule] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api.stores(bid).then(setStores, () => {});
@@ -36,6 +44,39 @@ export default function Settings() {
   }, [bid, store.id, isBizAdmin, refreshMe]);
   useFocusEffect(load);
 
+  // Roles that can be given here: core (manager) + each enabled module's; elevated ones only by owners/admins.
+  const grantable = (infos ?? [])
+    .filter((m) => m.id === "core" || enabled.includes(m.id as ModuleId))
+    .flatMap((m) => m.roles)
+    .filter((r) => isBizAdmin || !r.elevated)
+    .map((r) => r.id as string);
+  const roleOptions = business?.role === "owner" ? [...grantable, "admin"] : grantable;
+  const pickedRole = roleOptions.includes(role) ? role : roleOptions[0] ?? "";
+
+  const toggleModule = async (id: ModuleId, on: boolean) => {
+    const run = async () => {
+      setTogglingModule(id);
+      try {
+        if (on) await api.enableModule(bid, id);
+        else await api.disableModule(bid, id);
+        await refreshMe();
+      } catch (e) {
+        showError(e, on ? "Could not turn on" : "Could not turn off");
+      } finally {
+        setTogglingModule(null);
+      }
+    };
+    if (on) return run();
+    Alert.alert(
+      `Turn off ${infos?.find((m) => m.id === id)?.name ?? id}?`,
+      "Its screens disappear for everyone. Its data is kept and comes back when you turn it on again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Turn off", style: "destructive", onPress: run },
+      ],
+    );
+  };
+
   const addStore = async () => {
     setAddingStore(true);
     try {
@@ -44,7 +85,7 @@ export default function Settings() {
       load();
     } catch (e) {
       if (isPlanLimit(e)) setLimitMsg(planLimitMessage(e));
-      else showError(e, "Could not add store");
+      else showError(e, "Could not add location");
     } finally {
       setAddingStore(false);
     }
@@ -53,8 +94,8 @@ export default function Settings() {
   const addStaff = async () => {
     setAddingStaff(true);
     try {
-      if (role === "admin") await api.addBusinessMember(bid, email.trim(), "admin");
-      else await api.addStoreMember(store.id, email.trim(), role);
+      if (pickedRole === "admin") await api.addBusinessMember(bid, email.trim(), "admin");
+      else await api.addStoreMember(store.id, email.trim(), pickedRole as StoreRole);
       setEmail("");
       load();
     } catch (e) {
@@ -64,16 +105,15 @@ export default function Settings() {
     }
   };
 
-  const removeMember = (mem: Member, fromBusiness: boolean) =>
-    Alert.alert(`Remove ${mem.email}?`, fromBusiness ? "They lose admin access to the business." : `They lose access to ${store.name}.`, [
+  const confirmRemove = (title: string, message: string, f: () => Promise<void>) =>
+    Alert.alert(title, message, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Remove",
         style: "destructive",
         onPress: async () => {
           try {
-            if (fromBusiness) await api.removeBusinessMember(bid, mem.userId);
-            else await api.removeStoreMember(store.id, mem.userId);
+            await f();
             load();
           } catch (e) {
             showError(e);
@@ -82,42 +122,135 @@ export default function Settings() {
       },
     ]);
 
-  const memberRow = (mem: Member, fromBusiness: boolean) => (
-    <Row key={`${fromBusiness}-${mem.userId}`} style={{ justifyContent: "space-between", minHeight: 44 }}>
-      <View style={{ flex: 1 }}>
-        <Text style={s.body}>{mem.name || mem.email}</Text>
-        <Muted>{mem.name ? mem.email : ""}</Muted>
+  const who = (m: Member) => m.name || m.email;
+  // Elevated roles (manager) can only be taken away by owners/admins.
+  const mayRemoveRole = (r: string) => isBizAdmin || !(roleInfo(r)?.elevated ?? r === "manager");
+
+  const storeMemberRow = (mem: Member) => {
+    const memberRoles = mem.roles?.length ? mem.roles : [mem.role];
+    const self = mem.userId === me?.user.id;
+    return (
+      <View key={`s-${mem.userId}`} style={{ gap: space.xs, paddingVertical: space.xs }}>
+        <Row style={{ justifyContent: "space-between", minHeight: 40 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.body}>{who(mem)}</Text>
+            {mem.name ? <Muted>{mem.email}</Muted> : null}
+          </View>
+          {!self && memberRoles.every(mayRemoveRole) ? (
+            <Pressable
+              hitSlop={10}
+              onPress={() =>
+                confirmRemove(`Remove ${who(mem)}?`, `They lose access to ${store.name}.`, () =>
+                  api.removeStoreMember(store.id, mem.userId),
+                )
+              }
+            >
+              <Text style={{ color: colors.danger, paddingHorizontal: space.sm }}>Remove</Text>
+            </Pressable>
+          ) : null}
+        </Row>
+        <View style={s.chips}>
+          {memberRoles.map((r) => {
+            const removable = !self && memberRoles.length > 1 && mayRemoveRole(r);
+            return (
+              <Pressable
+                key={r}
+                disabled={!removable}
+                onPress={() =>
+                  confirmRemove(`Take away ${roleName(r)}?`, `${who(mem)} keeps their other roles here.`, () =>
+                    api.removeStoreMember(store.id, mem.userId, r as StoreRole),
+                  )
+                }
+                style={[s.chip, { minHeight: 32, backgroundColor: colors.chip, borderColor: colors.chip }]}
+              >
+                <Text style={[s.chipText, { fontSize: 13, color: colors.primary }]}>
+                  {roleName(r)}
+                  {removable ? "  ×" : ""}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
-      <Badge text={mem.role} />
+    );
+  };
+
+  const bizMemberRow = (mem: Member) => (
+    <Row key={`b-${mem.userId}`} style={{ justifyContent: "space-between", minHeight: 44 }}>
+      <View style={{ flex: 1 }}>
+        <Text style={s.body}>{who(mem)}</Text>
+        {mem.name ? <Muted>{mem.email}</Muted> : null}
+      </View>
+      <Badge text={roleName(mem.role)} />
       {mem.userId !== me?.user.id && mem.role !== "owner" ? (
-        <Pressable onPress={() => removeMember(mem, fromBusiness)} hitSlop={10}>
+        <Pressable
+          hitSlop={10}
+          onPress={() =>
+            confirmRemove(`Remove ${who(mem)}?`, "They lose admin access to the business.", () =>
+              api.removeBusinessMember(bid, mem.userId),
+            )
+          }
+        >
           <Text style={{ color: colors.danger, paddingHorizontal: space.sm }}>Remove</Text>
         </Pressable>
       ) : null}
     </Row>
   );
 
+  const industryModules = (infos ?? []).filter((m) => m.id !== "core");
+
   return (
-    <ScrollView style={s.screen} contentContainerStyle={[s.content, { maxWidth: 720, width: "100%", alignSelf: "center" }]} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      style={s.screen}
+      contentContainerStyle={[s.content, { maxWidth: 720, width: "100%", alignSelf: "center" }]}
+      keyboardShouldPersistTaps="handled"
+    >
       {business ? (
         <Card style={{ gap: space.sm }}>
           <Row style={{ justifyContent: "space-between" }}>
             <H2>{business.name}</H2>
-            <Badge text={business.limits.name} tone={business.plan === "pro" ? "success" : "neutral"} />
+            <Badge text={planName(business.plan)} tone={business.plan === "pro" ? "success" : "neutral"} />
           </Row>
           <Muted>
             {business.currency} · prices {business.pricesIncludeTax ? "include" : "exclude"} tax
           </Muted>
-          <UsageBadge business={business} what="stores" />
-          <UsageBadge business={business} what="products" />
+          {Object.keys(business.limits ?? {})
+            .filter((k) => relevantLimit(k, enabled))
+            .map((k) => (
+              <UsageBadge key={k} business={business} limit={k} />
+            ))}
           <Button title="Compare plans" variant="secondary" onPress={() => router.push("/plans")} />
         </Card>
       ) : null}
 
       {limitMsg ? <UpgradeNotice message={limitMsg} onDismiss={() => setLimitMsg(null)} /> : null}
 
+      {isBizAdmin && industryModules.length ? (
+        <Card style={{ gap: space.sm }}>
+          <H2>Modules</H2>
+          <Muted>Turn on what your business uses. Turning one off keeps its data.</Muted>
+          {industryModules.map((m) => {
+            const on = enabled.includes(m.id as ModuleId);
+            return (
+              <Row key={m.id} style={{ justifyContent: "space-between", minHeight: 52 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.body}>{m.name}</Text>
+                  <Muted>{m.description}</Muted>
+                </View>
+                <Switch
+                  value={on}
+                  disabled={togglingModule !== null || (on && enabled.length <= 1)}
+                  onValueChange={(v) => toggleModule(m.id as ModuleId, v)}
+                  trackColor={{ true: colors.primary }}
+                />
+              </Row>
+            );
+          })}
+        </Card>
+      ) : null}
+
       <Card style={{ gap: space.sm }}>
-        <H2>Stores</H2>
+        <H2>Locations</H2>
         {stores.map((st) => (
           <Pressable key={st.id} onPress={() => selectStore(st.id)}>
             <Row style={{ justifyContent: "space-between", minHeight: 44 }}>
@@ -134,7 +267,7 @@ export default function Settings() {
         {isBizAdmin ? (
           <Row style={{ alignItems: "flex-end" }}>
             <View style={{ flex: 1 }}>
-              <Field label="New store name" value={newStore} onChangeText={setNewStore} placeholder="Branch 2" />
+              <Field label="New location name" value={newStore} onChangeText={setNewStore} placeholder="Branch 2" />
             </View>
             <Button title="Add" onPress={addStore} loading={addingStore} disabled={!newStore.trim()} style={{ marginBottom: space.md }} />
           </Row>
@@ -143,22 +276,33 @@ export default function Settings() {
 
       <Card style={{ gap: space.sm }}>
         <H2>Staff · {store.name}</H2>
-        {storeMembers.map((mm) => memberRow(mm, false))}
+        <Muted>People can hold several roles. Tap a role to take it away.</Muted>
+        {storeMembers.map(storeMemberRow)}
         {isBizAdmin && bizMembers.length ? (
           <>
-            <Muted>Business owners and admins (all stores)</Muted>
-            {bizMembers.map((mm) => memberRow(mm, true))}
+            <Muted>Business owners and admins (all locations)</Muted>
+            {bizMembers.map(bizMemberRow)}
           </>
         ) : null}
         <Field label="Add by email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" placeholder="name@example.com" />
-        <Chips
-          options={isBizAdmin && business?.role === "owner" ? (["cashier", "manager", "admin"] as const) : (["cashier", "manager"] as const)}
-          value={role}
-          onChange={setRole}
-          labels={{ admin: "admin (all stores)" }}
+        {roleOptions.length ? (
+          <Chips
+            options={roleOptions}
+            value={pickedRole}
+            onChange={setRole}
+            labels={Object.fromEntries(roleOptions.map((r) => [r, r === "admin" ? "Admin (all locations)" : roleName(r)]))}
+          />
+        ) : (
+          <Muted>Loading roles…</Muted>
+        )}
+        {pickedRole && pickedRole !== "admin" ? <Muted>{roleInfo(pickedRole)?.description ?? ""}</Muted> : null}
+        <Muted>They sign in with this email; the location then appears in their app. Adding someone who is already here gives them the extra role.</Muted>
+        <Button
+          title="Add staff"
+          onPress={addStaff}
+          loading={addingStaff}
+          disabled={!pickedRole || !/^\S+@\S+\.\S+$/.test(email.trim())}
         />
-        <Muted>They sign in with this email; the store then appears in their app.</Muted>
-        <Button title="Add staff" onPress={addStaff} loading={addingStaff} disabled={!/^\S+@\S+\.\S+$/.test(email.trim())} />
       </Card>
 
       <Card style={{ gap: space.sm }}>
@@ -166,7 +310,7 @@ export default function Settings() {
         <Text style={s.body}>{me?.user.email}</Text>
         <Muted>Server: {API_URL}</Muted>
         {pending ? <Badge text={`${pending} sale(s) pending sync`} tone="warning" /> : null}
-        <Button title="Switch store" variant="secondary" onPress={() => router.push("/stores")} />
+        <Button title="Switch location" variant="secondary" onPress={() => router.push("/stores")} />
         <Button
           title="Sign out"
           variant="danger"

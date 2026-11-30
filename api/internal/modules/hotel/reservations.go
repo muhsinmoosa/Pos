@@ -354,7 +354,8 @@ func (s *Service) Reservations(ctx context.Context, userID, storeID string, q Li
 	for _, d := range []struct{ field, v, cond string }{
 		{"date", q.Date, `r.arrival <= $? AND r.departure > $?`},
 		{"arriving", q.Arriving, `r.arrival = $?`},
-		{"leaving", q.Leaving, `r.departure = $?`},
+		// Departures: guests leaving (or who left) that day, not stays that never happened.
+		{"leaving", q.Leaving, `r.departure = $? AND r.status IN ('confirmed', 'checked_in', 'checked_out')`},
 	} {
 		if d.v == "" {
 			continue

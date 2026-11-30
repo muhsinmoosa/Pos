@@ -1,8 +1,12 @@
 # POS mobile (Android + iOS)
 
-Expo (SDK 58, managed workflow, TypeScript, expo-router) app for the till and the back office:
-register with camera barcode scanning, offline sales queue, products, inventory, sales/refunds,
-daily report, stores/staff/plan settings.
+Expo (SDK 58, managed workflow, TypeScript, expo-router) app for the businesses on the platform. Like the API it
+is **modular**: a core (sign-in, businesses, locations, staff, plan, modules on/off) plus one folder per industry
+module, shown only when the module is on for the business and the user's roles allow it:
+
+- **retail** — register with camera barcode scanning, offline sales queue, products, inventory, sales/refunds, daily report
+- **hotel** (mobile subset) — housekeeping board, front desk (arrivals / in house / departures, reservation detail with
+  folio, check-in/out, charges, payments, refunds), new booking, daily report + night audit, rooms
 
 This is a **standalone npm project** (it is deliberately *not* part of the root npm workspace,
 so its React / React Native versions never clash with the Electron app). It uses the shared
@@ -87,28 +91,63 @@ Set the real API URLs in `eas.json` (`env.EXPO_PUBLIC_API_URL`).
 ## What's where
 
 ```
-app/                     expo-router routes
-  _layout.tsx            providers + auth/onboarding/store guards (Stack.Protected)
-  sign-in.tsx            OAuth sign-in
-  onboarding.tsx         create business + first store
-  stores.tsx             store picker (choice remembered in AsyncStorage)
-  plans.tsx              Free vs Pro comparison
-  receipt.tsx            receipt after checkout (share as PDF/text, print)
-  (main)/_layout.tsx     tabs; role-based (cashier: Register+Sales, manager: +Inventory+Reports, owner/admin: all)
-  (main)/index.tsx       Register: scan/search, cart, discounts, pay sheet (split, cash tendered/change)
-  (main)/sales/          sales list (+ pending offline sales), detail, refund
-  (main)/products/       products list/search/active toggle, create/edit (scan into barcode field)
-  (main)/inventory.tsx   stock list, low-stock filter, adjustments, reorder level, movements
-  (main)/reports.tsx     daily report
-  (main)/settings.tsx    plan usage, stores (+add), staff, sign out
+app/                          expo-router routes (thin files; screens live in src/)
+  _layout.tsx                 providers + auth/onboarding/store guards (Stack.Protected), starts module services
+  sign-in.tsx                 OAuth sign-in
+  onboarding.tsx              create business (kind of business = modules, from GET /public/modules) + first location
+  stores.tsx                  location picker (choice remembered in AsyncStorage)
+  plans.tsx                   plan comparison (limits listed generically, names from /public/modules)
+  receipt.tsx                 → retail ReceiptScreen (modal after checkout)
+  (main)/_layout.tsx          tabs built from the module registry; hidden tabs get href: null
+  (main)/index.tsx            redirects to the user's first visible tab
+  (main)/settings.tsx         core: plan limits, modules on/off, locations, staff (several roles each)
+  (main)/register.tsx, sales/, products/, inventory.tsx, reports.tsx      → src/modules/retail/screens
+  (main)/frontdesk/, housekeeping.tsx, hotel/                              → src/modules/hotel/screens
 src/
-  auth.ts                Hydra PKCE, token storage/refresh
-  api.ts                 PosClient instance
-  session.tsx            /me, current store/business/role
-  outbox.ts              persistent offline sales queue + background retry
-  catalogCache.ts        offline catalog (AsyncStorage)
-  cart.ts, receipt.ts    cart maths (estimateLine), receipt text/HTML
+  modules/registry.ts         the module registry (pure TS, unit-tested in test/registry.test.ts)
+  modules/types.ts            AppModule / TabDef
+  modules/services.ts         per-module background work (retail: offline sales outbox)
+  modules/retail/             module.ts (tabs + roles), screens/, outbox, catalogCache, cart, receipt, PaySheet
+  modules/hotel/              module.ts, screens/, FolioSheet, RoomPicker, util (property dates, labels)
+  moduleInfo.ts               GET /public/modules, cached: limit names, role names/descriptions
+  auth.ts                     Hydra PKCE, token storage/refresh
+  api.ts                      PosClient instance (core calls on api, modules on api.retail / api.hotel)
+  session.tsx                 /me, current location/business, the user's roles there, enabled modules
+  roles.ts                    hasRole / rolesOf helpers
+  ui.tsx, theme.ts, format.ts, errors.ts, Prompt.tsx, Scanner.tsx, UpgradeNotice.tsx   shared building blocks
 ```
+
+## Modules, tabs and roles
+
+`src/modules/registry.ts` lists the modules (`retail`, `hotel`, plus `core` for Settings). Each module declares its
+tabs: the route name under `app/(main)/`, title, icon, and the **store roles** that see it. The tab layout declares
+every tab of every module and hides (`href: null`) those whose module is off for the business (`business.modules`)
+or that none of the user's roles allow. Business owners/admins see every tab of every enabled module. Roles are a
+union: someone who is both housekeeper and cashier gets Housekeeping + Register + Sales.
+
+| Role | Tabs |
+| --- | --- |
+| owner / admin (business) | everything of the enabled modules + Settings |
+| manager | everything in the store (not the business-wide product catalog) + Settings |
+| cashier | Register, Sales |
+| receptionist | Front desk, Housekeeping |
+| housekeeper | Housekeeping |
+
+The server still checks every call (OpenFGA); hiding tabs is only for a clean app. Screens can check
+`hasRole(roles, "manager")` (e.g. refunds).
+
+## Adding a module
+
+1. `src/modules/<id>/module.ts`: export an `AppModule` (`id` = the server's module id, `name`, `kind` and `blurb` for
+   onboarding, `tabs` with route names and roles). Put its screens in `src/modules/<id>/screens/`.
+2. Add it to `modules` in `src/modules/registry.ts` (order = tab order) and add its roles to `test/registry.test.ts`.
+3. Add thin route files under `app/(main)/` with the tab names you declared, e.g.
+   `app/(main)/fitting.tsx` → `export { FittingScreen as default } from "../../src/modules/<id>/screens/FittingScreen";`
+   (a folder with `_layout.tsx` for a stack; set `ownHeader: true` on that tab).
+4. Background work (sync queues…): add a start function in `src/modules/services.ts`.
+5. Use `api.<id>.*` from `@pos/api-client`. Plan limits (`"<id>.<what>"`) and role names come from
+   `GET /public/modules` and need no app change. Onboarding offers the module once the server lists it and the app has
+   it in the registry.
 
 ## Offline behaviour
 
@@ -124,5 +163,6 @@ src/
 
 ```sh
 npm run typecheck
+npm test                  # registry/role unit tests (tsc + node --test)
 npx expo export --platform android --output-dir /tmp/pos-export   # proves Metro resolves @pos/api-client
 ```

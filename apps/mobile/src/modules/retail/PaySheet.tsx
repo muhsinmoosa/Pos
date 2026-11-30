@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { PaymentInput, PaymentMethod } from "@pos/api-client";
-import { formatMoney, parseMoney, toMoneyInput } from "./format";
+import { formatMoney, parseMoney, toMoneyInput } from "../../format";
 import { paid as sumPaid } from "./cart";
 import { paymentLabel } from "./receipt";
-import { Button, Chips, H2, Row, s } from "./ui";
-import { colors, space } from "./theme";
+import { Button, Chips, H2, Row, s } from "../../ui";
+import { colors, space } from "../../theme";
 
 const METHODS: PaymentMethod[] = ["cash", "card", "upi", "other"];
 

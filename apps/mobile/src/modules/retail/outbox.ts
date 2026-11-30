@@ -4,9 +4,9 @@ import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import NetInfo from "@react-native-community/netinfo";
 import { ApiError, type Sale, type SaleInput } from "@pos/api-client";
-import { api } from "./api";
-import { isTransient, errorMessage } from "./errors";
-import { getJSON, keys, setJSON } from "./storage";
+import { api } from "../../api";
+import { isTransient, errorMessage } from "../../errors";
+import { getJSON, keys, setJSON } from "../../storage";
 
 export interface OutboxEntry {
   storeId: string;
@@ -66,7 +66,7 @@ export function flushOutbox(): Promise<void> {
       for (const entry of [...entries]) {
         if (entry.error) continue;
         try {
-          const sale = await api.createSale(entry.storeId, entry.sale);
+          const sale = await api.retail.createSale(entry.storeId, entry.sale);
           entries = entries.filter((e) => e.sale.id !== entry.sale.id);
           await persist();
           synced.forEach((l) => l(sale));

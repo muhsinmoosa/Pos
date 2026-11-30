@@ -1,7 +1,7 @@
 // Offline copy of the store's register catalog (active products with store price + stock).
 import type { CatalogItem } from "@pos/api-client";
-import { api } from "./api";
-import { getJSON, keys, setJSON } from "./storage";
+import { api } from "../../api";
+import { getJSON, keys, setJSON } from "../../storage";
 
 interface CachedCatalog {
   syncedAt: string;
@@ -19,7 +19,7 @@ export async function syncCatalog(storeId: string): Promise<CachedCatalog> {
   const startedAt = new Date().toISOString();
   const items: CatalogItem[] = [];
   for (let offset = 0; ; offset += PAGE) {
-    const page = await api.catalog(storeId, { limit: PAGE, offset });
+    const page = await api.retail.catalog(storeId, { limit: PAGE, offset });
     items.push(...page.items);
     if (page.items.length < PAGE || items.length >= page.total) break;
   }

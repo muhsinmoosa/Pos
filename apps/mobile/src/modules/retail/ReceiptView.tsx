@@ -1,9 +1,9 @@
 import { Text, View } from "react-native";
 import type { Business, Store } from "@pos/api-client";
-import { formatDateTime, formatMoney, formatQty } from "./format";
+import { formatDateTime, formatMoney, formatQty } from "../../format";
 import { paymentLabel, type ReceiptData } from "./receipt";
-import { Badge, Row, s } from "./ui";
-import { colors, space } from "./theme";
+import { Badge, Row, s } from "../../ui";
+import { colors, space } from "../../theme";
 
 export function ReceiptView({ r, store, business }: { r: ReceiptData; store: Store; business: Business | null }) {
   const m = (n: number) => formatMoney(n, business?.currency ?? "INR");

@@ -1,5 +1,5 @@
 import { estimateLine, type CatalogItem, type PaymentInput } from "@pos/api-client";
-import { roundQty } from "./format";
+import { roundQty } from "../../format";
 
 export interface CartLine {
   item: CatalogItem;

@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from "react-native";
 import { router } from "expo-router";
 import { useSession } from "./session";
-import { useOutbox } from "./outbox";
+import { useOutbox } from "./modules/retail/outbox";
 import { colors, space } from "./theme";
 
 /** Store switcher + "pending sync" badge, shown on every main screen. */

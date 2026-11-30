@@ -1,17 +1,18 @@
 import { Text, View } from "react-native";
 import { router } from "expo-router";
-import type { Business } from "@pos/api-client";
+import type { Business, LimitKey } from "@pos/api-client";
+import { limitName, planName } from "./moduleInfo";
 import { Badge, Button, s } from "./ui";
 import { colors, radius, space } from "./theme";
 
-/** Usage vs plan limits. Renders nothing on Pro (unlimited). */
-export function UsageBadge({ business, what }: { business: Business | null; what: "products" | "stores" }) {
+/** Usage vs the plan limit for one limit key ("stores", "retail.active_products", "hotel.rooms"…). Nothing when unlimited. */
+export function UsageBadge({ business, limit }: { business: Business | null; limit: LimitKey }) {
   if (!business) return null;
-  const max = what === "products" ? business.limits.maxActiveProducts : business.limits.maxStores;
+  const max = business.limits?.[limit];
   if (max == null) return null;
-  const used = what === "products" ? business.usage.activeProducts : business.usage.stores;
+  const used = business.usage?.[limit] ?? 0;
   const tone = used >= max ? "danger" : used >= max * 0.9 ? "warning" : "neutral";
-  return <Badge tone={tone} text={`${business.limits.name}: ${used}/${max} ${what === "products" ? "active products" : "stores"}`} />;
+  return <Badge tone={tone} text={`${planName(business.plan)}: ${used}/${max} ${limitName(limit).toLowerCase()}`} />;
 }
 
 export function UpgradeNotice({ message, onDismiss }: { message: string; onDismiss?: () => void }) {

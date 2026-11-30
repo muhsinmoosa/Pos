@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Business, Me, Store, StoreRole } from "@pos/api-client";
+import type { Business, Me, Store } from "@pos/api-client";
 import { api } from "./api";
 import { auth } from "./auth";
 import { isTransient } from "./errors";
 import { getJSON, keys, remove, setJSON } from "./storage";
-import { effectiveRole } from "./roles";
+import { rolesOf, type AnyRole } from "./roles";
 
 type Status = "loading" | "signedOut" | "ready";
 
@@ -15,7 +15,10 @@ interface SessionValue {
   me: Me | null;
   store: Store | null;
   business: Business | null;
-  role: StoreRole;
+  /** The caller's roles in the current store: business role (owner/admin) if any, plus every store role. */
+  roles: AnyRole[];
+  /** Modules on for the current business. */
+  enabledModules: string[];
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshMe: () => Promise<Me | null>;
@@ -108,7 +111,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       me,
       store,
       business,
-      role: effectiveRole(store, business),
+      roles: rolesOf(store, business),
+      enabledModules: business?.modules ?? [],
       signIn,
       signOut,
       refreshMe,

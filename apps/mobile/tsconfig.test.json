@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "module": "commonjs",
+    "target": "es2020",
+    "moduleResolution": "node",
+    "types": ["node"],
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "outDir": ".test-build",
+    "rootDir": "."
+  },
+  "files": ["test/registry.test.ts"]
+}

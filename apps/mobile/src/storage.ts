@@ -27,5 +27,6 @@ export const keys = {
   me: "pos.me",
   storeId: "pos.storeId",
   outbox: "pos.outbox",
+  modules: "pos.modules",
   catalog: (storeId: string) => `pos.catalog.${storeId}`,
 };

@@ -5,12 +5,18 @@ import { api } from "../src/api";
 import { useSession } from "../src/session";
 import { Badge, Card, H2, Loading, Muted, s } from "../src/ui";
 import { errorMessage } from "../src/errors";
+import { limitName, planName, useModuleInfo } from "../src/moduleInfo";
 import { colors, space } from "../src/theme";
 
 const lim = (n: number | null, what: string) => (n == null ? `Unlimited ${what}` : `${n} ${what}`);
 
+/** Limits that matter to this business: core ones plus those of its modules (all of them before sign-up). */
+const relevant = (key: string, modules: string[] | undefined) =>
+  !key.includes(".") || !modules || modules.includes(key.split(".")[0]);
+
 export default function Plans() {
   const { business } = useSession();
+  useModuleInfo(); // limit names
   const [plans, setPlans] = useState<PlanInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -24,9 +30,15 @@ export default function Plans() {
       {business ? (
         <Card>
           <H2>Your usage</H2>
-          <Text style={s.body}>
-            {business.usage.stores} store(s), {business.usage.activeProducts} active product(s) on {business.limits.name}.
-          </Text>
+          <Text style={s.body}>{planName(business.plan)} plan</Text>
+          {Object.entries(business.limits ?? {})
+            .filter(([k]) => relevant(k, business.modules))
+            .map(([k, max]) => (
+              <Text key={k} style={s.body}>
+                • {limitName(k)}: {business.usage?.[k] ?? 0}
+                {max == null ? "" : ` of ${max}`}
+              </Text>
+            ))}
         </Card>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.md }}>
@@ -36,9 +48,13 @@ export default function Plans() {
               <H2>{p.name}</H2>
               {business?.plan === p.id ? <Badge text="Current plan" tone="success" /> : null}
             </View>
-            <Text style={s.body}>• {lim(p.maxStores, "stores")}</Text>
-            <Text style={s.body}>• {lim(p.maxActiveProducts, "active products")}</Text>
-            <Text style={s.body}>• Offline sales, barcode scanning, reports</Text>
+            {Object.entries(p.limits)
+              .filter(([k]) => relevant(k, business?.modules))
+              .map(([k, max]) => (
+                <Text key={k} style={s.body}>
+                  • {lim(max, limitName(k).toLowerCase())}
+                </Text>
+              ))}
           </Card>
         ))}
       </View>

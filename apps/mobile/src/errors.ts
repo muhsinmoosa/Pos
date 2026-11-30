@@ -1,5 +1,6 @@
 import { Alert } from "react-native";
 import { ApiError } from "@pos/api-client";
+import { limitName } from "./moduleInfo";
 
 /** True when the request never reached the server (offline, DNS, timeout, refused). */
 export function isNetworkError(e: unknown): boolean {
@@ -21,12 +22,10 @@ export function isPlanLimit(e: unknown): e is ApiError {
   return e instanceof ApiError && e.isPlanLimit;
 }
 
-const limitNames: Record<string, string> = { stores: "stores", active_products: "active products" };
-
 export function planLimitMessage(e: ApiError): string {
-  const what = limitNames[e.body.limit ?? ""] ?? "items";
-  const max = e.body.max != null ? `${e.body.max} ${what}` : `its ${what} limit`;
-  return `The Free plan allows ${max}. Upgrade to Pro for unlimited stores and products.`;
+  const what = e.body.limit ? limitName(e.body.limit).toLowerCase() : "items";
+  const max = e.body.max != null ? `${e.body.max} ${what}` : `a limited number of ${what}`;
+  return `Your plan allows ${max}. Upgrade to Pro for more.`;
 }
 
 export function errorMessage(e: unknown): string {

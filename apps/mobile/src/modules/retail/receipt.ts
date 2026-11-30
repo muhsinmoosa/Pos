@@ -3,7 +3,7 @@ import { Share } from "react-native";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import type { PaymentMethod, Sale, Store, Business } from "@pos/api-client";
-import { formatDateTime, formatMoney, formatQty } from "./format";
+import { formatDateTime, formatMoney, formatQty } from "../../format";
 
 /** What a receipt needs; built from a server Sale or from a sale queued offline. */
 export interface ReceiptData {

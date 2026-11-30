@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import { useSession } from "../src/session";
 import { Badge, Button, Muted, s } from "../src/ui";
 import { space } from "../src/theme";
+import { roleName } from "../src/moduleInfo";
 
 export default function StorePicker() {
   const { me, store, selectStore, signOut } = useSession();
