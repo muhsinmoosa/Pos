@@ -1,0 +1,49 @@
+# fga model test --tests internal/authz/core.fga.yaml   (from api/; the model is all modules, see fga.mod)
+name: core
+model_file: ../../fga.mod
+tuples:
+  - { user: user:op, relation: admin, object: platform:pos }
+  - { user: user:help, relation: support, object: platform:pos }
+  - { user: platform:pos, relation: platform, object: business:acme }
+  - { user: user:anne, relation: owner, object: business:acme }
+  - { user: user:adam, relation: admin, object: business:acme }
+  - { user: business:acme, relation: business, object: store:main }
+  - { user: business:acme, relation: business, object: store:north }
+  - { user: user:mia, relation: manager, object: store:main }
+  - { user: user:mia, relation: member, object: store:main }
+  - { user: user:sam, relation: member, object: store:main }
+tests:
+  - name: business roles
+    check:
+      - user: user:anne
+        object: business:acme
+        assertions: { can_manage_billing: true, can_manage_staff: true, can_manage_stores: true, can_view: true }
+      - user: user:adam
+        object: business:acme
+        assertions: { can_manage_billing: false, can_manage_stores: true, can_manage_business: true }
+      - user: user:mia
+        object: business:acme
+        assertions: { can_manage_stores: false, can_view: false }
+      - user: user:op
+        object: business:acme
+        assertions: { can_manage_billing: true, can_view: true, can_manage_business: false }
+      - user: user:help
+        object: business:acme
+        assertions: { can_view: true, can_manage_billing: false }
+  - name: store roles
+    check:
+      - user: user:mia
+        object: store:main
+        assertions: { can_view: true, can_manage_staff: true, can_manage_store: false }
+      - user: user:mia
+        object: store:north
+        assertions: { can_view: false }
+      - user: user:sam
+        object: store:main
+        assertions: { can_view: true, can_manage_staff: false }
+      - user: user:anne
+        object: store:north
+        assertions: { can_view: true, can_manage_store: true, can_manage_staff: true }
+      - user: user:help
+        object: store:main
+        assertions: { can_view: true, can_manage_staff: false }

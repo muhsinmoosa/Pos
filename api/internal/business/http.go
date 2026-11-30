@@ -9,7 +9,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
-	"github.com/muhsinmoosa/pos/api/internal/plans"
+	"github.com/muhsinmoosa/pos/api/internal/module"
 )
 
 type Handlers struct {
@@ -20,7 +20,14 @@ type Handlers struct {
 func NewHandlers(svc *Service, a authz.Checker) *Handlers { return &Handlers{svc: svc, authz: a} }
 
 func (h *Handlers) RegisterPublic(r gin.IRoutes) {
-	r.GET("/public/plans", func(c *gin.Context) { c.JSON(http.StatusOK, plans.All()) })
+	reg := h.svc.Registry()
+	r.GET("/public/plans", func(c *gin.Context) { c.JSON(http.StatusOK, reg.Plans()) })
+	// Every module this API offers, with its roles and limits, plus the core's (id "core").
+	r.GET("/public/modules", func(c *gin.Context) {
+		core := module.Info{ID: "core", Name: "Core", Description: "Businesses, locations and staff",
+			Roles: module.CoreRoles, Limits: module.CoreLimits}
+		c.JSON(http.StatusOK, append([]module.Info{core}, reg.Infos()...))
+	})
 }
 
 // Paging reads limit (1–200, default 50) and offset.
@@ -78,6 +85,16 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 			return
 		}
 		b, err := h.svc.Update(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), in)
+		apperr.Reply(c, http.StatusOK, b, err)
+	})
+
+	// Modules
+	r.PUT("/businesses/:bid/modules/:module", func(c *gin.Context) {
+		b, err := h.svc.EnableModule(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("module"))
+		apperr.Reply(c, http.StatusOK, b, err)
+	})
+	r.DELETE("/businesses/:bid/modules/:module", func(c *gin.Context) {
+		b, err := h.svc.DisableModule(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("module"))
 		apperr.Reply(c, http.StatusOK, b, err)
 	})
 
@@ -144,8 +161,9 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		m, err := h.svc.AddStoreMember(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), in.Email, in.Role)
 		apperr.Reply(c, http.StatusCreated, m, err)
 	})
+	// ?role=cashier takes one role away; without it the person leaves the store.
 	r.DELETE("/stores/:sid/members/:uid", func(c *gin.Context) {
-		err := h.svc.RemoveStoreMember(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("uid"))
+		err := h.svc.RemoveStoreMember(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("uid"), c.Query("role"))
 		apperr.Reply(c, http.StatusNoContent, nil, err)
 	})
 

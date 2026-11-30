@@ -99,31 +99,68 @@ print("API with Hydra tokens")
 st, me, _ = api(O, "GET", "/me")
 check(st == 200 and me["user"]["email"] == owner_email and me["user"]["name"] == "Olivia Test", "/me knows the kratos identity")
 check(req("GET", API + "/me", headers={"Authorization": "Bearer nonsense"})[0] == 401, "a made-up token is refused")
-st, biz, _ = api(O, "POST", "/businesses", {"name": "Corner Grocery", "storeName": "Main", "timezone": "Asia/Kolkata"})
-check(st == 201 and biz["plan"] == "free" and biz["usage"]["stores"] == 1, "business on the free plan with its first store")
+st, biz, _ = api(O, "POST", "/businesses", {"name": "Corner Grocery", "storeName": "Main", "timezone": "Asia/Kolkata",
+                                            "modules": ["retail"]})
+check(st == 201 and biz["plan"] == "free" and biz["usage"]["stores"] == 1 and biz["modules"] == ["retail"],
+      "retail business on the free plan with its first store")
+check(api(O, "GET", f"/businesses/{biz['id']}/hotel/room-types")[0] == 404, "hotel routes are off for a retail business")
 store = api(O, "GET", f"/businesses/{biz['id']}/stores")[1][0]
 st, _, _ = api(O, "POST", f"/businesses/{biz['id']}/stores", {"name": "Second", "code": "S2"})
 check(st == 402, "a second store needs Pro (402)")
-st, milk, _ = api(O, "POST", f"/businesses/{biz['id']}/products", {"name": "Milk 1L", "price": 6400, "taxRateBps": 500, "barcode": run + "01"})
+st, milk, _ = api(O, "POST", f"/businesses/{biz['id']}/retail/products", {"name": "Milk 1L", "price": 6400, "taxRateBps": 500, "barcode": run + "01"})
 check(st == 201, "product created (OpenFGA: owner can_manage_catalog)")
 
 print("Staff through OpenFGA")
 api(C, "GET", "/me")  # first request copies the cashier into users
-check(api(C, "GET", f"/stores/{store['id']}/catalog")[0] == 404, "cashier can't see the store before being added")
+check(api(C, "GET", f"/stores/{store['id']}/retail/catalog")[0] == 404, "cashier can't see the store before being added")
 st, _, _ = api(O, "POST", f"/stores/{store['id']}/members", {"email": cashier_email, "role": "cashier"})
 check(st == 201, "owner adds the cashier by verified email")
-st, cat, _ = api(C, "GET", f"/stores/{store['id']}/catalog?barcode={run}01")
+st, cat, _ = api(C, "GET", f"/stores/{store['id']}/retail/catalog?barcode={run}01")
 check(st == 200 and cat["total"] == 1, "cashier now reads the store catalog")
 sale = {"id": str(uuid.uuid4()), "lines": [{"productId": milk["id"], "quantity": 2}], "payments": [{"method": "cash", "amount": 20000}]}
-st, s, _ = api(C, "POST", f"/stores/{store['id']}/sales", sale)
+st, s, _ = api(C, "POST", f"/stores/{store['id']}/retail/sales", sale)
 check(st == 201 and s["total"] == 12800 and s["change"] == 7200 and s["receiptNo"] == "MAIN-000001", "cashier rings up a sale")
-check(api(C, "POST", f"/stores/{store['id']}/sales", sale)[0] == 200, "resending the sale is idempotent")
-check(api(C, "POST", f"/stores/{store['id']}/sales/{s['id']}/refunds",
+check(api(C, "POST", f"/stores/{store['id']}/retail/sales", sale)[0] == 200, "resending the sale is idempotent")
+check(api(C, "POST", f"/stores/{store['id']}/retail/sales/{s['id']}/refunds",
           {"id": str(uuid.uuid4()), "method": "cash", "lines": [{"lineId": s["lines"][0]["id"], "quantity": 1}]})[0] == 403,
       "cashier can't refund")
-check(api(C, "POST", f"/businesses/{biz['id']}/products", {"name": "x", "price": 1})[0] == 403, "cashier can't edit the catalog")
-st, rep, _ = api(O, "GET", f"/stores/{store['id']}/reports/daily")
+check(api(C, "POST", f"/businesses/{biz['id']}/retail/products", {"name": "x", "price": 1})[0] == 403, "cashier can't edit the catalog")
+st, rep, _ = api(O, "GET", f"/stores/{store['id']}/retail/reports/daily")
 check(st == 200 and rep["total"] == 12800 and rep["byMethod"]["cash"] == 12800, "owner sees the daily report")
+
+print("Hotel module (OpenFGA modular model: hotel.fga)")
+recep_email = f"recep-{run}@pos.local"
+recep_id = identity(recep_email, "Rita")
+_, _, recep = sign_in(recep_id, "mobile")
+R = recep["access_token"]
+api(R, "GET", "/me")
+st, inn, _ = api(O, "POST", "/businesses", {"name": "Sea View Inn", "storeName": "Beach", "timezone": "Asia/Kolkata",
+                                            "modules": ["hotel"], "pricesIncludeTax": False})
+check(st == 201 and inn["modules"] == ["hotel"] and inn["limits"]["hotel.rooms"] == 10, "hotel business (free: 10 rooms)")
+prop = api(O, "GET", f"/businesses/{inn['id']}/stores")[1][0]
+st, rt, _ = api(O, "POST", f"/businesses/{inn['id']}/hotel/room-types", {"name": "Deluxe", "code": "DLX", "baseRate": 300000, "taxRateBps": 1200})
+check(st == 201, "owner adds a room type (can_manage_hotel)")
+st, room, _ = api(O, "POST", f"/stores/{prop['id']}/hotel/rooms", {"roomTypeId": rt["id"], "number": "101"})
+check(st == 201, "owner adds room 101")
+st, _, _ = api(O, "POST", f"/stores/{prop['id']}/members", {"email": recep_email, "role": "receptionist"})
+check(st == 201, "owner makes Rita a receptionist (hotel role)")
+check(api(R, "POST", f"/stores/{prop['id']}/hotel/rooms", {"roomTypeId": rt["id"], "number": "102"})[0] == 403,
+      "a receptionist can't add rooms")
+import datetime, zoneinfo
+today = datetime.datetime.now(zoneinfo.ZoneInfo("Asia/Kolkata")).date()
+st, res, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations", {"guest": {"name": "Asha", "phone": "+91 9800000000"},
+    "roomTypeId": rt["id"], "roomId": room["id"], "arrival": str(today), "departure": str(today + datetime.timedelta(days=2))})
+check(st == 201 and res["nights"] == 2, "Rita books two nights in 101")
+st, _, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations", {"guest": {"name": "Ben"}, "roomTypeId": rt["id"],
+    "roomId": room["id"], "arrival": str(today + datetime.timedelta(days=1)), "departure": str(today + datetime.timedelta(days=3))})
+check(st == 409, "double-booking 101 is refused by the database")
+st, res, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations/{res['id']}/check-in")
+check(st == 200 and res["status"] == "checked_in", "check-in")
+st, res, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations/{res['id']}/folio", {"kind": "payment", "method": "card", "amount": 336000})
+st, _, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations/{res['id']}/check-out")
+check(st == 200, "leaving early: one night (₹3,360 incl. 12% tax) paid, checked out")
+st, board, _ = api(R, "GET", f"/stores/{prop['id']}/hotel/board")
+check(st == 200 and board[0]["room"]["housekeeping"] == "dirty", "room 101 is dirty on the board")
 
 print("Tokens")
 st, ref, _ = req("POST", cfg["tokenEndpoint"], {"grant_type": "refresh_token", "refresh_token": owner["refresh_token"],

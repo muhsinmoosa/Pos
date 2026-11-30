@@ -19,6 +19,8 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/perm"
+	"github.com/muhsinmoosa/pos/api/internal/money"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
 )
 
@@ -142,16 +144,6 @@ func status(total, refunded int64) string {
 	}
 }
 
-// LineTax works out a line's tax and total from its amount after discount. With tax-inclusive prices the tax is
-// taken out of the amount; otherwise it is added on top.
-func LineTax(net int64, rateBps int, pricesIncludeTax bool) (tax, total int64) {
-	if pricesIncludeTax {
-		return qty.DivRound(net*int64(rateBps), 10000+int64(rateBps)), net
-	}
-	tax = qty.DivRound(net*int64(rateBps), 10000)
-	return tax, net + tax
-}
-
 func (in *Input) validate(now time.Time) error {
 	if !apperr.IsUUID(in.ID) {
 		return apperr.Invalidf("id", "a UUID made by the till")
@@ -200,7 +192,7 @@ func (in *Input) validate(now time.Time) error {
 
 // Create records a sale. created is false when the till resent a sale that already exists.
 func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) (sale Sale, created bool, err error) {
-	if err := s.biz.RequireStore(ctx, userID, authz.CanSell, storeID); err != nil {
+	if err := s.biz.RequireStore(ctx, userID, perm.CanSell, storeID); err != nil {
 		return Sale{}, false, err
 	}
 	if err := in.validate(s.now()); err != nil {
@@ -216,11 +208,12 @@ func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) 
 	}
 
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Numbering locks the store row, so sales in one store are numbered one at a time.
+		// Numbering locks the store's counter row, so sales in one store are numbered one at a time.
 		var businessID string
 		var number int64
-		if err := tx.QueryRow(ctx, `UPDATE stores SET next_sale_no = next_sale_no + 1 WHERE id = $1
-			RETURNING business_id, next_sale_no - 1`, storeID).Scan(&businessID, &number); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO retail_store_counters AS c (store_id, next_sale_no) VALUES ($1, 2)
+			ON CONFLICT (store_id) DO UPDATE SET next_sale_no = c.next_sale_no + 1
+			RETURNING (SELECT business_id FROM stores WHERE id = $1), c.next_sale_no - 1`, storeID).Scan(&businessID, &number); err != nil {
 			return err
 		}
 		settings, err := s.biz.Settings(ctx, tx, businessID)
@@ -251,7 +244,7 @@ func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) 
 		if change > cash {
 			return apperr.Invalidf("payments", "only cash can be overpaid (change is given in cash)")
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO sales (id, store_id, number, cashier_id, customer_name, customer_phone, note,
+		_, err = tx.Exec(ctx, `INSERT INTO retail_sales (id, store_id, number, cashier_id, customer_name, customer_phone, note,
 			subtotal, discount, tax, total, paid, change, occurred_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			in.ID, storeID, number, userID, in.CustomerName, in.CustomerPhone, in.Note,
@@ -260,7 +253,7 @@ func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) 
 			return err
 		}
 		for i, l := range lines {
-			if _, err := tx.Exec(ctx, `INSERT INTO sale_lines (sale_id, position, product_id, name, sku, barcode, unit,
+			if _, err := tx.Exec(ctx, `INSERT INTO retail_sale_lines (sale_id, position, product_id, name, sku, barcode, unit,
 				quantity_milli, unit_price, discount, tax_rate_bps, tax, total)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 				in.ID, i, l.ProductID, l.Name, l.SKU, l.Barcode, l.Unit, l.qtyMilli, l.UnitPrice, l.Discount, l.TaxRateBps, l.Tax, l.Total); err != nil {
@@ -268,7 +261,7 @@ func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) 
 			}
 		}
 		for i, p := range in.Payments {
-			if _, err := tx.Exec(ctx, `INSERT INTO sale_payments (sale_id, position, method, amount, reference) VALUES ($1, $2, $3, $4, $5)`,
+			if _, err := tx.Exec(ctx, `INSERT INTO retail_sale_payments (sale_id, position, method, amount, reference) VALUES ($1, $2, $3, $4, $5)`,
 				in.ID, i, p.Method, p.Amount, strings.TrimSpace(p.Reference)); err != nil {
 				return err
 			}
@@ -289,7 +282,7 @@ func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) 
 		}
 		return nil
 	})
-	if pk, ok := apperr.UniqueViolation(err); ok && pk == "sales_pkey" {
+	if pk, ok := apperr.UniqueViolation(err); ok && pk == "retail_sales_pkey" {
 		// The same sale arrived twice at once; the other request won.
 		existing, gerr := s.get(ctx, in.ID)
 		if gerr == nil && existing.StoreID == storeID {
@@ -311,7 +304,7 @@ func priceLines(ctx context.Context, tx pgx.Tx, businessID, storeID string, in [
 		ids = append(ids, l.ProductID)
 	}
 	rows, err := tx.Query(ctx, `SELECT p.id, p.name, p.sku, p.barcode, p.unit, COALESCE(i.price_override, p.price), p.tax_rate_bps
-		FROM products p LEFT JOIN inventory i ON i.store_id = $2 AND i.product_id = p.id
+		FROM retail_products p LEFT JOIN retail_inventory i ON i.store_id = $2 AND i.product_id = p.id
 		WHERE p.business_id = $1 AND p.id = ANY($3::uuid[])`, businessID, storeID, ids)
 	if err != nil {
 		return nil, err
@@ -342,19 +335,19 @@ func priceLines(ctx context.Context, tx pgx.Tx, businessID, storeID string, in [
 			return nil, apperr.Invalidf(fmt.Sprintf("lines[%d].discount", i), "more than the line amount")
 		}
 		l.Discount = li.Discount
-		l.Tax, l.Total = LineTax(l.gross-l.Discount, l.TaxRateBps, includeTax)
+		l.Tax, l.Total = money.Tax(l.gross-l.Discount, l.TaxRateBps, includeTax)
 		out = append(out, l)
 	}
 	return out, nil
 }
 
 func moveStock(ctx context.Context, tx pgx.Tx, storeID, businessID, productID string, change int64, reason, saleID, userID string) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO inventory (store_id, product_id, business_id, quantity_milli) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (store_id, product_id) DO UPDATE SET quantity_milli = inventory.quantity_milli + EXCLUDED.quantity_milli, updated_at = now()`,
+	if _, err := tx.Exec(ctx, `INSERT INTO retail_inventory (store_id, product_id, business_id, quantity_milli) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (store_id, product_id) DO UPDATE SET quantity_milli = retail_inventory.quantity_milli + EXCLUDED.quantity_milli, updated_at = now()`,
 		storeID, productID, businessID, change); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO stock_movements (store_id, product_id, change_milli, reason, sale_id, user_id)
+	_, err := tx.Exec(ctx, `INSERT INTO retail_stock_movements (store_id, product_id, change_milli, reason, sale_id, user_id)
 		VALUES ($1, $2, $3, $4, $5, $6)`, storeID, productID, change, reason, saleID, userID)
 	return err
 }
@@ -376,7 +369,7 @@ func (s *Service) Get(ctx context.Context, userID, storeID, id string) (Sale, er
 
 const saleSelect = `SELECT s.id, s.store_id, s.number, st.code, s.occurred_at, s.created_at, s.cashier_id, u.name, u.email,
 	s.customer_name, s.customer_phone, s.note, s.subtotal, s.discount, s.tax, s.total, s.paid, s.change, s.refunded
-	FROM sales s JOIN stores st ON st.id = s.store_id JOIN users u ON u.id = s.cashier_id`
+	FROM retail_sales s JOIN stores st ON st.id = s.store_id JOIN users u ON u.id = s.cashier_id`
 
 func scanSale(row pgx.Row) (Sale, error) {
 	var x Sale
@@ -419,7 +412,7 @@ func (s *Service) loadDetails(ctx context.Context, list []Sale) error {
 		list[i].Lines, list[i].Payments, list[i].Refunds = []Line{}, []Payment{}, []Refund{}
 	}
 	rows, err := s.pool.Query(ctx, `SELECT sale_id, id, product_id, name, sku, barcode, unit, quantity_milli, unit_price, discount,
-		tax_rate_bps, tax, total, refunded_quantity_milli FROM sale_lines WHERE sale_id = ANY($1::uuid[]) ORDER BY sale_id, position`, ids)
+		tax_rate_bps, tax, total, refunded_quantity_milli FROM retail_sale_lines WHERE sale_id = ANY($1::uuid[]) ORDER BY sale_id, position`, ids)
 	if err != nil {
 		return err
 	}
@@ -438,7 +431,7 @@ func (s *Service) loadDetails(ctx context.Context, list []Sale) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = s.pool.Query(ctx, `SELECT sale_id, method, amount, reference FROM sale_payments WHERE sale_id = ANY($1::uuid[])
+	rows, err = s.pool.Query(ctx, `SELECT sale_id, method, amount, reference FROM retail_sale_payments WHERE sale_id = ANY($1::uuid[])
 		ORDER BY sale_id, position`, ids)
 	if err != nil {
 		return err
@@ -459,7 +452,7 @@ func (s *Service) loadDetails(ctx context.Context, list []Sale) error {
 	rows, err = s.pool.Query(ctx, `SELECT r.sale_id, r.id, r.amount, r.tax, r.method, r.reason, r.user_id, r.created_at,
 		COALESCE(json_agg(json_build_object('lineId', rl.line_id, 'quantity', rl.quantity_milli / 1000.0, 'amount', rl.amount)
 			ORDER BY rl.line_id) FILTER (WHERE rl.line_id IS NOT NULL), '[]')
-		FROM refunds r LEFT JOIN refund_lines rl ON rl.refund_id = r.id
+		FROM retail_refunds r LEFT JOIN retail_refund_lines rl ON rl.refund_id = r.id
 		WHERE r.sale_id = ANY($1::uuid[]) GROUP BY r.id ORDER BY r.created_at`, ids)
 	if err != nil {
 		return err
@@ -520,7 +513,7 @@ func (s *Service) List(ctx context.Context, userID, storeID string, q ListQuery)
 			OR s.customer_phone LIKE $%d)`, n, n, n)
 	}
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM sales s JOIN stores st ON st.id = s.store_id`+where, args...).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM retail_sales s JOIN stores st ON st.id = s.store_id`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	args = append(args, q.Limit, q.Offset)

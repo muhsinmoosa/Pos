@@ -1,0 +1,22 @@
+module hotel
+
+# Hotel ERP: room types and rates, rooms, housekeeping, reservations, check-in/out, folios, night audit.
+
+extend type business
+  relations
+    # Room types and rates (business-wide).
+    define can_manage_hotel: owner or admin
+
+extend type store
+  relations
+    # Store roles added by this module (store_members.role).
+    define receptionist: [user]
+    define housekeeper: [user]
+
+    # Rooms of this property: add, change, take out of service.
+    define can_manage_rooms: manager or can_manage_hotel from business
+    # Reservations, guests, check-in/out, charges and payments, night audit.
+    define can_front_desk: receptionist or manager or owner from business or admin from business
+    # Room status board and cleaning status.
+    define can_housekeep: housekeeper or can_front_desk
+    define can_view_hotel_reports: manager or owner from business or admin from business or can_view from business

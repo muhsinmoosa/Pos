@@ -1,7 +1,6 @@
-// Package plans defines what each subscription plan allows.
-//
-// Free: one store and up to 100 active products at a time (inactive and archived products don't count), for a
-// small grocery. Pro: any number of stores and products, for supermarket and hypermarket chains.
+// Package plans names the subscription plans. What each plan allows is declared next to the thing it limits: the
+// core's in module.CoreLimits ("stores"), each module's in its Info().Limits ("retail.active_products",
+// "hotel.rooms"…). module.Registry puts them together.
 package plans
 
 type ID string
@@ -11,20 +10,12 @@ const (
 	Pro  ID = "pro"
 )
 
-// Plan is shown to apps as is. A nil limit means unlimited.
 type Plan struct {
-	ID                ID     `json:"id"`
-	Name              string `json:"name"`
-	MaxStores         *int   `json:"maxStores"`
-	MaxActiveProducts *int   `json:"maxActiveProducts"`
+	ID   ID
+	Name string
 }
 
-func ptr(n int) *int { return &n }
-
-var all = []Plan{
-	{ID: Free, Name: "Free", MaxStores: ptr(1), MaxActiveProducts: ptr(100)},
-	{ID: Pro, Name: "Pro", MaxStores: nil, MaxActiveProducts: nil},
-}
+var all = []Plan{{ID: Free, Name: "Free"}, {ID: Pro, Name: "Pro"}}
 
 func All() []Plan { return all }
 
@@ -46,3 +37,6 @@ func Valid(id string) bool {
 	}
 	return false
 }
+
+// Ptr is for writing limits: plans.Ptr(100).
+func Ptr(n int) *int { return &n }

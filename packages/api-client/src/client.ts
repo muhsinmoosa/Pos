@@ -1,112 +1,41 @@
+import { HotelClient } from "./hotel";
+import type { ClientOptions, Requester } from "./http";
+import { makeRequester, qs } from "./http";
+import { RetailClient } from "./retail";
 import type {
-  AdjustmentReason,
-  ApiErrorBody,
   AuthConfig,
   Business,
-  CatalogItem,
-  Category,
-  DailyReport,
-  InventoryItem,
   Me,
   Member,
+  ModuleId,
+  ModuleInfo,
   Page,
   Plan,
   PlanInfo,
-  Product,
-  ProductInput,
-  Refund,
-  RefundInput,
-  Sale,
-  SaleInput,
-  StockMovement,
+  StoreRole,
   Store,
 } from "./types";
 
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public body: ApiErrorBody,
-  ) {
-    super(body.message || body.error);
-    this.name = "ApiError";
-  }
-  get isPlanLimit() {
-    return this.body.error === "plan_limit";
-  }
-  get isUnauthorized() {
-    return this.status === 401;
-  }
-}
-
-export interface ClientOptions {
-  baseUrl: string;
-  /** Returns the current OAuth access token (Hydra), or null when signed out. */
-  getAccessToken: () => Promise<string | null> | string | null;
-  /** Called on 401 so the app can refresh the token or send the user to sign in. Return true to retry once. */
-  onUnauthorized?: () => Promise<boolean>;
-  fetch?: typeof fetch;
-  /** Abort a request after this long (default 15 s), so a bad connection can't hang the till. */
-  timeoutMs?: number;
-}
-
-type Query = Record<string, string | number | boolean | undefined | null>;
-
-function qs(q?: Query): string {
-  if (!q) return "";
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(q)) {
-    if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
-  }
-  const s = p.toString();
-  return s ? `?${s}` : "";
-}
-
+/**
+ * The POS API. Core calls (account, businesses, locations, staff, plans, modules) are on the client itself; each
+ * module's calls are on its own sub-client: `client.retail.createSale(…)`, `client.hotel.checkIn(…)`.
+ */
 export class PosClient {
-  private f: typeof fetch;
-  constructor(private opts: ClientOptions) {
-    this.f = opts.fetch ?? fetch.bind(globalThis);
-  }
+  readonly request: Requester;
+  readonly retail: RetailClient;
+  readonly hotel: HotelClient;
 
-  async request<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
-    const token = await this.opts.getAccessToken();
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 15000);
-    let res: Response;
-    try {
-      res = await this.f(this.opts.baseUrl.replace(/\/$/, "") + path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: ctrl.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (res.status === 401 && !retried && this.opts.onUnauthorized && (await this.opts.onUnauthorized())) {
-      return this.request<T>(method, path, body, true);
-    }
-    if (res.status === 204) return undefined as T;
-    const text = await res.text();
-    let data: unknown;
-    try {
-      data = text ? JSON.parse(text) : undefined;
-    } catch {
-      // Not JSON (e.g. a proxy's HTML 502 page): keep the status.
-      throw new ApiError(res.status, { error: "internal", message: `HTTP ${res.status}` });
-    }
-    if (!res.ok) {
-      const b = data as ApiErrorBody | undefined;
-      throw new ApiError(res.status, b && typeof b.error === "string" ? b : { error: "internal" });
-    }
-    return data as T;
+  constructor(opts: ClientOptions) {
+    this.request = makeRequester(opts);
+    this.retail = new RetailClient(this.request);
+    this.hotel = new HotelClient(this.request);
   }
 
   // Public
   authConfig = () => this.request<AuthConfig>("GET", "/public/auth-config");
   plans = () => this.request<PlanInfo[]>("GET", "/public/plans");
+  /** The core (first, id "core") and every module the server offers, with their roles and limits. */
+  modules = () => this.request<ModuleInfo[]>("GET", "/public/modules");
 
   // Me
   me = () => this.request<Me>("GET", "/me");
@@ -114,6 +43,8 @@ export class PosClient {
   // Businesses
   createBusiness = (b: {
     name: string;
+    /** Default ["retail"]. A hotel with a gift shop: ["hotel", "retail"]. */
+    modules?: ModuleId[];
     currency?: string;
     pricesIncludeTax?: boolean;
     storeName?: string;
@@ -122,63 +53,19 @@ export class PosClient {
   business = (bid: string) => this.request<Business>("GET", `/businesses/${bid}`);
   updateBusiness = (bid: string, b: { name: string; pricesIncludeTax: boolean; receiptFooter: string }) =>
     this.request<Business>("PUT", `/businesses/${bid}`, b);
+  /** Owners/admins. Turning a module off keeps its data; a business keeps at least one module. */
+  enableModule = (bid: string, module: ModuleId) =>
+    this.request<Business>("PUT", `/businesses/${bid}/modules/${module}`);
+  disableModule = (bid: string, module: ModuleId) =>
+    this.request<Business>("DELETE", `/businesses/${bid}/modules/${module}`);
 
-  // Stores
+  // Locations (stores / properties). Free plan: 1 ("stores").
   stores = (bid: string) => this.request<Store[]>("GET", `/businesses/${bid}/stores`);
   createStore = (bid: string, s: Partial<Pick<Store, "name" | "code" | "address" | "phone" | "timezone">>) =>
     this.request<Store>("POST", `/businesses/${bid}/stores`, s);
   store = (sid: string) => this.request<Store>("GET", `/stores/${sid}`);
   updateStore = (sid: string, s: Pick<Store, "name" | "code" | "address" | "phone" | "timezone">) =>
     this.request<Store>("PUT", `/stores/${sid}`, s);
-
-  // Categories
-  categories = (bid: string) => this.request<Category[]>("GET", `/businesses/${bid}/categories`);
-  createCategory = (bid: string, name: string) =>
-    this.request<Category>("POST", `/businesses/${bid}/categories`, { name });
-  updateCategory = (bid: string, cid: string, name: string) =>
-    this.request<Category>("PUT", `/businesses/${bid}/categories/${cid}`, { name });
-  deleteCategory = (bid: string, cid: string) =>
-    this.request<void>("DELETE", `/businesses/${bid}/categories/${cid}`);
-
-  // Products (business catalog)
-  products = (
-    bid: string,
-    q?: { q?: string; barcode?: string; active?: boolean; categoryId?: string; limit?: number; offset?: number },
-  ) => this.request<Page<Product>>("GET", `/businesses/${bid}/products${qs(q)}`);
-  product = (bid: string, pid: string) => this.request<Product>("GET", `/businesses/${bid}/products/${pid}`);
-  createProduct = (bid: string, p: ProductInput) => this.request<Product>("POST", `/businesses/${bid}/products`, p);
-  updateProduct = (bid: string, pid: string, p: ProductInput) =>
-    this.request<Product>("PUT", `/businesses/${bid}/products/${pid}`, p);
-  deleteProduct = (bid: string, pid: string) => this.request<void>("DELETE", `/businesses/${bid}/products/${pid}`);
-
-  // Register (store)
-  /**
-   * Active products with the store's price and stock. With updatedSince: every product whose product row, store
-   * price or stock changed since then, INCLUDING inactive/deleted ones (active=false → drop it from the cache).
-   */
-  catalog = (sid: string, q?: { q?: string; barcode?: string; updatedSince?: string; limit?: number; offset?: number }) =>
-    this.request<Page<CatalogItem>>("GET", `/stores/${sid}/catalog${qs(q)}`);
-  createSale = (sid: string, s: SaleInput) => this.request<Sale>("POST", `/stores/${sid}/sales`, s);
-  /** from/to: RFC 3339 times, or YYYY-MM-DD dates in the store's time zone (both days inclusive). */
-  sales = (sid: string, q?: { from?: string; to?: string; q?: string; limit?: number; offset?: number }) =>
-    this.request<Page<Sale>>("GET", `/stores/${sid}/sales${qs(q)}`);
-  sale = (sid: string, id: string) => this.request<Sale>("GET", `/stores/${sid}/sales/${id}`);
-  refund = (sid: string, saleId: string, r: RefundInput) =>
-    this.request<Refund>("POST", `/stores/${sid}/sales/${saleId}/refunds`, r);
-  dailyReport = (sid: string, date?: string) =>
-    this.request<DailyReport>("GET", `/stores/${sid}/reports/daily${qs({ date })}`);
-
-  // Inventory (store)
-  inventory = (sid: string, q?: { q?: string; lowStock?: boolean; limit?: number; offset?: number }) =>
-    this.request<Page<InventoryItem>>("GET", `/stores/${sid}/inventory${qs(q)}`);
-  adjustStock = (
-    sid: string,
-    a: { productId: string; change?: number; setTo?: number; reason: AdjustmentReason; note?: string },
-  ) => this.request<InventoryItem>("POST", `/stores/${sid}/inventory/adjustments`, a);
-  updateStockSettings = (sid: string, pid: string, s: { priceOverride: number | null; reorderLevel: number }) =>
-    this.request<InventoryItem>("PUT", `/stores/${sid}/inventory/${pid}`, s);
-  movements = (sid: string, pid: string) =>
-    this.request<StockMovement[]>("GET", `/stores/${sid}/inventory/${pid}/movements`);
 
   // Staff
   businessMembers = (bid: string) => this.request<Member[]>("GET", `/businesses/${bid}/members`);
@@ -187,9 +74,12 @@ export class PosClient {
   removeBusinessMember = (bid: string, uid: string) =>
     this.request<void>("DELETE", `/businesses/${bid}/members/${uid}`);
   storeMembers = (sid: string) => this.request<Member[]>("GET", `/stores/${sid}/members`);
-  addStoreMember = (sid: string, email: string, role: "manager" | "cashier") =>
+  /** Adds a role (people can hold several). Module roles need that module on; "manager" needs an owner/admin. */
+  addStoreMember = (sid: string, email: string, role: StoreRole) =>
     this.request<Member>("POST", `/stores/${sid}/members`, { email, role });
-  removeStoreMember = (sid: string, uid: string) => this.request<void>("DELETE", `/stores/${sid}/members/${uid}`);
+  /** Without role the person leaves the store; with it, only that role goes. */
+  removeStoreMember = (sid: string, uid: string, role?: StoreRole) =>
+    this.request<void>("DELETE", `/stores/${sid}/members/${uid}${qs({ role })}`);
 
   // Platform (operators of the hosted service)
   platformBusinesses = (q?: { q?: string; limit?: number; offset?: number }) =>

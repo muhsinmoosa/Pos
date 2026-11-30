@@ -13,16 +13,16 @@ import (
 
 const lockKey = 5_310_001 // arbitrary, shared by all test packages
 
-// Open connects to TEST_POSTGRES_URL (skipping the test if unset), runs migrations, holds an advisory lock
+// Open connects to TEST_POSTGRES_URL (skipping the test if unset), runs the core and the given modules' migrations, holds an advisory lock
 // until the test ends (go test runs packages in parallel) and truncates all tables before and after.
-func Open(t *testing.T) *pgxpool.Pool {
+func Open(t *testing.T, modules ...db.Migrations) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("TEST_POSTGRES_URL")
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
 	ctx := context.Background()
-	pool, err := db.Open(ctx, url)
+	pool, err := db.Open(ctx, url, modules...)
 	if err != nil {
 		t.Fatal(err)
 	}

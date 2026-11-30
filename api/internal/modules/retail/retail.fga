@@ -1,0 +1,18 @@
+module retail
+
+# Retail (supermarkets, groceries, shops): catalog, tills, stock, refunds, sales reports.
+
+extend type business
+  relations
+    define can_manage_catalog: owner or admin
+
+extend type store
+  relations
+    # Store role added by this module (store_members.role = "cashier").
+    define cashier: [user]
+
+    define can_sell: cashier or manager or owner from business or admin from business
+    define can_manage_inventory: manager or can_manage_catalog from business
+    # Money goes back to the customer: not for cashiers.
+    define can_refund: manager or owner from business or admin from business
+    define can_view_reports: manager or owner from business or admin from business or can_view from business

@@ -21,6 +21,9 @@ type Config struct {
 	Hydra   Hydra
 	OpenFGA OpenFGA
 
+	// Modules this server offers (MODULES=retail,hotel); empty = every module in the build.
+	Modules []string
+
 	// Emails (Kratos identities) made platform admins on sign-in. Bootstrap for the operators.
 	PlatformAdminEmails []string
 }
@@ -82,6 +85,7 @@ func Load() (Config, error) {
 			StoreID:   os.Getenv("OPENFGA_STORE_ID"),
 			ModelID:   os.Getenv("OPENFGA_MODEL_ID"),
 		},
+		Modules:             list(strings.ToLower(os.Getenv("MODULES"))),
 		PlatformAdminEmails: list(strings.ToLower(os.Getenv("PLATFORM_ADMIN_EMAILS"))),
 	}
 	if c.Production {

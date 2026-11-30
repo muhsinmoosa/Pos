@@ -2,18 +2,15 @@ package authz
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 
+	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	fgaSdk "github.com/openfga/go-sdk"
 	"github.com/openfga/go-sdk/client"
 	"github.com/openfga/language/pkg/go/transformer"
 )
-
-//go:embed model.fga
-var modelDSL string
 
 // OpenFGA is the production Authorizer.
 type OpenFGA struct {
@@ -21,9 +18,9 @@ type OpenFGA struct {
 }
 
 // Open connects to OpenFGA. With an empty storeID it finds or creates the store named storeName; with an empty
-// modelID it uploads model.fga whenever it differs from the latest model (dev convenience; in production set
-// OPENFGA_STORE_ID and OPENFGA_MODEL_ID).
-func Open(ctx context.Context, apiURL, storeName, storeID, modelID string) (*OpenFGA, error) {
+// modelID it uploads the model (core + modules, see BuildModel) whenever it differs from the latest one (dev
+// convenience; in production set OPENFGA_STORE_ID and OPENFGA_MODEL_ID).
+func Open(ctx context.Context, apiURL, storeName, storeID, modelID string, model *openfgav1.AuthorizationModel) (*OpenFGA, error) {
 	c, err := client.NewSdkClient(&client.ClientConfiguration{ApiUrl: apiURL, StoreId: storeID, AuthorizationModelId: modelID})
 	if err != nil {
 		return nil, err
@@ -35,7 +32,7 @@ func Open(ctx context.Context, apiURL, storeName, storeID, modelID string) (*Ope
 		}
 	}
 	if modelID == "" {
-		if err := f.ensureModel(ctx); err != nil {
+		if err := f.ensureModel(ctx, model); err != nil {
 			return nil, err
 		}
 	}
@@ -60,8 +57,8 @@ func (f *OpenFGA) ensureStore(ctx context.Context, name string) error {
 	return f.client.SetStoreId(created.GetId())
 }
 
-func (f *OpenFGA) ensureModel(ctx context.Context) error {
-	wantJSON, err := transformer.TransformDSLToJSON(modelDSL)
+func (f *OpenFGA) ensureModel(ctx context.Context, model *openfgav1.AuthorizationModel) error {
+	wantJSON, err := modelJSON(model)
 	if err != nil {
 		return fmt.Errorf("openfga model: %w", err)
 	}

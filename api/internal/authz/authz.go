@@ -1,4 +1,5 @@
-// Package authz checks permissions with OpenFGA. The model is model.fga (tests: model.fga.yaml).
+// Package authz checks permissions with OpenFGA. The model is modular: core.fga (tests: core.fga.yaml) plus one
+// file per module (internal/modules/<id>/<id>.fga), combined by BuildModel.
 //
 // Tuple changes are never written to OpenFGA directly from a request: services call Enqueue inside their
 // Postgres transaction (fga_outbox), so the permission change commits or rolls back with the business change,
@@ -34,17 +35,12 @@ const (
 	CanManageBusiness Relation = "can_manage_business"
 	CanManageStaff    Relation = "can_manage_staff"
 	CanManageStores   Relation = "can_manage_stores"
-	CanManageCatalog  Relation = "can_manage_catalog"
 	CanView           Relation = "can_view"
 )
 
-// Store (CanManageStaff and CanView also exist on store).
+// Store (CanManageStaff and CanView also exist on store). Modules define their own relations.
 const (
-	CanManageStore     Relation = "can_manage_store"
-	CanManageInventory Relation = "can_manage_inventory"
-	CanRefund          Relation = "can_refund"
-	CanViewReports     Relation = "can_view_reports"
-	CanSell            Relation = "can_sell"
+	CanManageStore Relation = "can_manage_store"
 )
 
 func User(id string) string     { return "user:" + id }

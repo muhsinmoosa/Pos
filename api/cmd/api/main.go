@@ -18,12 +18,10 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
-	"github.com/muhsinmoosa/pos/api/internal/catalog"
 	"github.com/muhsinmoosa/pos/api/internal/config"
 	"github.com/muhsinmoosa/pos/api/internal/db"
 	"github.com/muhsinmoosa/pos/api/internal/httpapi"
-	"github.com/muhsinmoosa/pos/api/internal/inventory"
-	"github.com/muhsinmoosa/pos/api/internal/sales"
+	"github.com/muhsinmoosa/pos/api/internal/modules"
 	"github.com/muhsinmoosa/pos/api/internal/users"
 )
 
@@ -62,13 +60,30 @@ func run() error {
 	startCtx, cancelStart := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancelStart()
 
-	pool, err := db.Open(startCtx, cfg.PostgresURL)
+	// Modules: what this server offers (MODULES, default all). Each brings migrations, permissions and routes.
+	mods, err := modules.Select(cfg.Modules)
+	if err != nil {
+		return err
+	}
+	reg, err := modules.Registry(mods)
+	if err != nil {
+		return err
+	}
+	pool, err := db.Open(startCtx, cfg.PostgresURL, modules.Migrations(mods)...)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	fga, err := authz.Open(startCtx, cfg.OpenFGA.APIURL, cfg.OpenFGA.StoreName, cfg.OpenFGA.StoreID, cfg.OpenFGA.ModelID)
+	files, err := modules.Model(mods)
+	if err != nil {
+		return err
+	}
+	model, err := authz.BuildModel(files...)
+	if err != nil {
+		return err
+	}
+	fga, err := authz.Open(startCtx, cfg.OpenFGA.APIURL, cfg.OpenFGA.StoreName, cfg.OpenFGA.StoreID, cfg.OpenFGA.ModelID, model)
 	if err != nil {
 		return err
 	}
@@ -98,7 +113,8 @@ func run() error {
 		authConfig.Clients[name] = httpapi.AuthClient{ClientID: c.ID, RedirectURI: c.RedirectURI}
 	}
 
-	bizSvc := business.NewService(pool, fga, outbox)
+	bizSvc := business.NewService(pool, fga, outbox, reg)
+	modules.Wire(mods, pool, bizSvc)
 	router := httpapi.NewRouter(httpapi.Deps{
 		Auth:        auth.NewOry(h.AdminURL, cfg.KratosPublicURL, cfg.KratosAdminURL, h.RequiredScope),
 		Users:       users.NewStore(pool),
@@ -106,12 +122,9 @@ func run() error {
 		AdminEmails: cfg.PlatformAdminEmails,
 		CORSOrigins: cfg.CORSOrigins,
 		AuthConfig:  authConfig,
-		Features: []httpapi.Feature{
-			business.NewHandlers(bizSvc, fga),
-			catalog.NewHandlers(catalog.NewService(pool, bizSvc)),
-			inventory.NewHandlers(inventory.NewService(pool, bizSvc)),
-			sales.NewHandlers(sales.NewService(pool, bizSvc)),
-		},
+		Features:    []httpapi.Feature{business.NewHandlers(bizSvc, fga)},
+		Modules:     reg,
+		Pool:        pool,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

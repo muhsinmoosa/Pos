@@ -29,8 +29,9 @@ func parseTime(field, v string) (*time.Time, string, error) {
 	return nil, "", apperr.Invalidf(field, "RFC 3339 time or YYYY-MM-DD")
 }
 
-func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
-	r.POST("/stores/:sid/sales", func(c *gin.Context) {
+// RegisterStore adds routes under /stores/:sid/retail.
+func (h *Handlers) RegisterStore(r gin.IRoutes) {
+	r.POST("/sales", func(c *gin.Context) {
 		var in Input
 		if err := apperr.Bind(c, &in); err != nil {
 			apperr.Write(c, err)
@@ -43,7 +44,7 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		}
 		apperr.Reply(c, status, sale, err)
 	})
-	r.GET("/stores/:sid/sales", func(c *gin.Context) {
+	r.GET("/sales", func(c *gin.Context) {
 		from, fromDate, err := parseTime("from", c.Query("from"))
 		if err != nil {
 			apperr.Write(c, err)
@@ -59,11 +60,11 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 			ListQuery{From: from, To: to, FromDate: fromDate, ToDate: toDate, Q: c.Query("q"), Limit: limit, Offset: offset})
 		apperr.Reply(c, http.StatusOK, gin.H{"items": items, "total": total}, err)
 	})
-	r.GET("/stores/:sid/sales/:id", func(c *gin.Context) {
+	r.GET("/sales/:id", func(c *gin.Context) {
 		sale, err := h.svc.Get(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("id"))
 		apperr.Reply(c, http.StatusOK, sale, err)
 	})
-	r.POST("/stores/:sid/sales/:id/refunds", func(c *gin.Context) {
+	r.POST("/sales/:id/refunds", func(c *gin.Context) {
 		var in RefundInput
 		if err := apperr.Bind(c, &in); err != nil {
 			apperr.Write(c, err)
@@ -72,7 +73,7 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		ref, err := h.svc.Refund(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("id"), in)
 		apperr.Reply(c, http.StatusCreated, ref, err)
 	})
-	r.GET("/stores/:sid/reports/daily", func(c *gin.Context) {
+	r.GET("/reports/daily", func(c *gin.Context) {
 		rep, err := h.svc.Daily(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Query("date"))
 		apperr.Reply(c, http.StatusOK, rep, err)
 	})

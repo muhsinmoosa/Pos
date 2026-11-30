@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
-	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/perm"
 )
 
 type Service struct {
@@ -69,7 +69,7 @@ func (s *Service) Categories(ctx context.Context, userID, businessID string) ([]
 	if _, err := s.biz.Get(ctx, userID, businessID); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, business_id, name FROM categories WHERE business_id = $1 ORDER BY lower(name)`, businessID)
+	rows, err := s.pool.Query(ctx, `SELECT id, business_id, name FROM retail_categories WHERE business_id = $1 ORDER BY lower(name)`, businessID)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,7 @@ func (s *Service) Categories(ctx context.Context, userID, businessID string) ([]
 }
 
 func (s *Service) SaveCategory(ctx context.Context, userID, businessID, id, name string) (Category, error) {
-	if err := s.biz.RequireBusiness(ctx, userID, authz.CanManageCatalog, businessID); err != nil {
+	if err := s.biz.RequireBusiness(ctx, userID, perm.CanManageCatalog, businessID); err != nil {
 		return Category{}, err
 	}
 	name = strings.TrimSpace(name)
@@ -96,14 +96,14 @@ func (s *Service) SaveCategory(ctx context.Context, userID, businessID, id, name
 	c := Category{BusinessID: businessID, Name: name}
 	var err error
 	if id == "" {
-		err = s.pool.QueryRow(ctx, `INSERT INTO categories (business_id, name) VALUES ($1, $2) RETURNING id`, businessID, name).Scan(&c.ID)
+		err = s.pool.QueryRow(ctx, `INSERT INTO retail_categories (business_id, name) VALUES ($1, $2) RETURNING id`, businessID, name).Scan(&c.ID)
 	} else {
 		if !apperr.IsUUID(id) {
 			return Category{}, apperr.ErrNotFound
 		}
 		c.ID = id
 		var tag interface{ RowsAffected() int64 }
-		tag, err = s.pool.Exec(ctx, `UPDATE categories SET name = $3 WHERE id = $1 AND business_id = $2`, id, businessID, name)
+		tag, err = s.pool.Exec(ctx, `UPDATE retail_categories SET name = $3 WHERE id = $1 AND business_id = $2`, id, businessID, name)
 		if err == nil && tag.RowsAffected() == 0 {
 			return Category{}, apperr.ErrNotFound
 		}
@@ -116,13 +116,13 @@ func (s *Service) SaveCategory(ctx context.Context, userID, businessID, id, name
 
 // DeleteCategory removes a category; its products keep going without one.
 func (s *Service) DeleteCategory(ctx context.Context, userID, businessID, id string) error {
-	if err := s.biz.RequireBusiness(ctx, userID, authz.CanManageCatalog, businessID); err != nil {
+	if err := s.biz.RequireBusiness(ctx, userID, perm.CanManageCatalog, businessID); err != nil {
 		return err
 	}
 	if !apperr.IsUUID(id) {
 		return apperr.ErrNotFound
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM categories WHERE id = $1 AND business_id = $2`, id, businessID)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM retail_categories WHERE id = $1 AND business_id = $2`, id, businessID)
 	if err == nil && tag.RowsAffected() == 0 {
 		return apperr.ErrNotFound
 	}
@@ -195,9 +195,9 @@ func (in *ProductInput) clean() error {
 func productConflict(err error) error {
 	if name, ok := apperr.UniqueViolation(err); ok {
 		switch name {
-		case "products_barcode_key":
+		case "retail_products_barcode_key":
 			return &apperr.Conflict{Field: "barcode", Message: "another product has this barcode"}
-		case "products_sku_key":
+		case "retail_products_sku_key":
 			return &apperr.Conflict{Field: "sku", Message: "another product has this SKU"}
 		}
 	}
@@ -208,33 +208,21 @@ func productConflict(err error) error {
 	return err
 }
 
-// checkActiveLimit must run in a transaction; it locks the business row. exclude is the product being
-// activated (already counted if it was active).
+// LimitActiveProducts is the plan limit on active products ("retail.active_products"; free: 100).
+const LimitActiveProducts = "retail.active_products"
+
+// checkActiveLimit runs in the caller's transaction (business.CheckLimit locks the business row). exclude is the
+// product being activated.
 func checkActiveLimit(ctx context.Context, tx pgx.Tx, biz *business.Service, businessID, exclude string) error {
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM businesses WHERE id = $1 FOR UPDATE`, businessID); err != nil {
-		return err
-	}
-	st, err := biz.Settings(ctx, tx, businessID)
-	if err != nil {
-		return err
-	}
-	max := st.Plan.MaxActiveProducts
-	if max == nil {
-		return nil
-	}
-	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM products WHERE business_id = $1 AND active AND id::text <> $2`,
-		businessID, exclude).Scan(&n); err != nil {
-		return err
-	}
-	if n >= *max {
-		return &apperr.PlanLimit{Limit: "active_products", Max: *max}
-	}
-	return nil
+	return biz.CheckLimit(ctx, tx, businessID, LimitActiveProducts, func() (n int, err error) {
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM retail_products WHERE business_id = $1 AND active AND id::text <> $2`,
+			businessID, exclude).Scan(&n)
+		return n, err
+	})
 }
 
 func (s *Service) CreateProduct(ctx context.Context, userID, businessID string, in ProductInput) (Product, error) {
-	if err := s.biz.RequireBusiness(ctx, userID, authz.CanManageCatalog, businessID); err != nil {
+	if err := s.biz.RequireBusiness(ctx, userID, perm.CanManageCatalog, businessID); err != nil {
 		return Product{}, err
 	}
 	if err := in.clean(); err != nil {
@@ -248,7 +236,7 @@ func (s *Service) CreateProduct(ctx context.Context, userID, businessID string, 
 			}
 		}
 		var err error
-		p, err = scanProduct(tx.QueryRow(ctx, `INSERT INTO products AS p (business_id, name, sku, barcode, category_id, unit, price, cost, tax_rate_bps, active)
+		p, err = scanProduct(tx.QueryRow(ctx, `INSERT INTO retail_products AS p (business_id, name, sku, barcode, category_id, unit, price, cost, tax_rate_bps, active)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+productCols,
 			businessID, in.Name, in.SKU, in.Barcode, in.CategoryID, in.Unit, in.Price, in.Cost, in.TaxRateBps, *in.Active))
 		return err
@@ -257,7 +245,7 @@ func (s *Service) CreateProduct(ctx context.Context, userID, businessID string, 
 }
 
 func (s *Service) UpdateProduct(ctx context.Context, userID, businessID, id string, in ProductInput) (Product, error) {
-	if err := s.biz.RequireBusiness(ctx, userID, authz.CanManageCatalog, businessID); err != nil {
+	if err := s.biz.RequireBusiness(ctx, userID, perm.CanManageCatalog, businessID); err != nil {
 		return Product{}, err
 	}
 	if !apperr.IsUUID(id) {
@@ -269,7 +257,7 @@ func (s *Service) UpdateProduct(ctx context.Context, userID, businessID, id stri
 	var p Product
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var wasActive bool
-		err := tx.QueryRow(ctx, `SELECT active FROM products WHERE id = $1 AND business_id = $2 AND NOT archived FOR UPDATE`,
+		err := tx.QueryRow(ctx, `SELECT active FROM retail_products WHERE id = $1 AND business_id = $2 AND NOT archived FOR UPDATE`,
 			id, businessID).Scan(&wasActive)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.ErrNotFound
@@ -282,7 +270,7 @@ func (s *Service) UpdateProduct(ctx context.Context, userID, businessID, id stri
 				return err
 			}
 		}
-		p, err = scanProduct(tx.QueryRow(ctx, `UPDATE products AS p SET name = $3, sku = $4, barcode = $5, category_id = $6, unit = $7,
+		p, err = scanProduct(tx.QueryRow(ctx, `UPDATE retail_products AS p SET name = $3, sku = $4, barcode = $5, category_id = $6, unit = $7,
 			price = $8, cost = $9, tax_rate_bps = $10, active = $11, updated_at = now()
 			WHERE id = $1 AND business_id = $2 RETURNING `+productCols,
 			id, businessID, in.Name, in.SKU, in.Barcode, in.CategoryID, in.Unit, in.Price, in.Cost, in.TaxRateBps, *in.Active))
@@ -293,13 +281,13 @@ func (s *Service) UpdateProduct(ctx context.Context, userID, businessID, id stri
 
 // ArchiveProduct "deletes" a product: it stays for past sales but is inactive and hidden for good.
 func (s *Service) ArchiveProduct(ctx context.Context, userID, businessID, id string) error {
-	if err := s.biz.RequireBusiness(ctx, userID, authz.CanManageCatalog, businessID); err != nil {
+	if err := s.biz.RequireBusiness(ctx, userID, perm.CanManageCatalog, businessID); err != nil {
 		return err
 	}
 	if !apperr.IsUUID(id) {
 		return apperr.ErrNotFound
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE products SET archived = true, active = false, updated_at = now()
+	tag, err := s.pool.Exec(ctx, `UPDATE retail_products SET archived = true, active = false, updated_at = now()
 		WHERE id = $1 AND business_id = $2 AND NOT archived`, id, businessID)
 	if err == nil && tag.RowsAffected() == 0 {
 		return apperr.ErrNotFound
@@ -314,7 +302,7 @@ func (s *Service) GetProduct(ctx context.Context, userID, businessID, id string)
 	if !apperr.IsUUID(id) {
 		return Product{}, apperr.ErrNotFound
 	}
-	p, err := scanProduct(s.pool.QueryRow(ctx, `SELECT `+productCols+` FROM products p WHERE p.id = $1 AND p.business_id = $2 AND NOT p.archived`, id, businessID))
+	p, err := scanProduct(s.pool.QueryRow(ctx, `SELECT `+productCols+` FROM retail_products p WHERE p.id = $1 AND p.business_id = $2 AND NOT p.archived`, id, businessID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, apperr.ErrNotFound
 	}
@@ -361,11 +349,11 @@ func (s *Service) ListProducts(ctx context.Context, userID, businessID string, q
 	}
 	where, args := search(q, []any{businessID})
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM products p WHERE p.business_id = $1 AND NOT p.archived`+where, args...).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM retail_products p WHERE p.business_id = $1 AND NOT p.archived`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	args = append(args, q.Limit, q.Offset)
-	rows, err := s.pool.Query(ctx, `SELECT `+productCols+` FROM products p WHERE p.business_id = $1 AND NOT p.archived`+where+
+	rows, err := s.pool.Query(ctx, `SELECT `+productCols+` FROM retail_products p WHERE p.business_id = $1 AND NOT p.archived`+where+
 		` ORDER BY lower(p.name), p.id LIMIT $`+itoa(len(args)-1)+` OFFSET $`+itoa(len(args)), args...)
 	if err != nil {
 		return nil, 0, err
@@ -392,7 +380,7 @@ type CatalogItem struct {
 // StoreCatalog lists active products with the store's price and stock. With updatedSince it lists every product
 // changed since then, inactive ones included (active=false tells an offline till to drop it).
 func (s *Service) StoreCatalog(ctx context.Context, userID, storeID string, q ListQuery, updatedSince *time.Time) ([]CatalogItem, int, error) {
-	if err := s.biz.RequireStore(ctx, userID, authz.CanSell, storeID); err != nil {
+	if err := s.biz.RequireStore(ctx, userID, perm.CanSell, storeID); err != nil {
 		return nil, 0, err
 	}
 	businessID, err := s.biz.StoreBusiness(ctx, storeID)
@@ -406,7 +394,7 @@ func (s *Service) StoreCatalog(ctx context.Context, userID, storeID string, q Li
 		filter = ` AND (p.updated_at > $3 OR i.updated_at > $3)`
 	}
 	where, args := search(q, args)
-	from := ` FROM products p LEFT JOIN inventory i ON i.store_id = $2 AND i.product_id = p.id WHERE p.business_id = $1` + filter + where
+	from := ` FROM retail_products p LEFT JOIN retail_inventory i ON i.store_id = $2 AND i.product_id = p.id WHERE p.business_id = $1` + filter + where
 	var total int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*)`+from, args...).Scan(&total); err != nil {
 		return nil, 0, err

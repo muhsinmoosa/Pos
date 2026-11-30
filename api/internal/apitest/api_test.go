@@ -21,10 +21,8 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
-	"github.com/muhsinmoosa/pos/api/internal/catalog"
 	"github.com/muhsinmoosa/pos/api/internal/httpapi"
-	"github.com/muhsinmoosa/pos/api/internal/inventory"
-	"github.com/muhsinmoosa/pos/api/internal/sales"
+	"github.com/muhsinmoosa/pos/api/internal/modules"
 	"github.com/muhsinmoosa/pos/api/internal/testdb"
 	"github.com/muhsinmoosa/pos/api/internal/users"
 )
@@ -54,21 +52,29 @@ func newUser(name string) user { return user{id: uuid.NewString(), email: name +
 func setup(t *testing.T) *env {
 	gin.SetMode(gin.TestMode)
 	gin.DefaultWriter = io.Discard // no request log lines in test output
-	pool := testdb.Open(t)
-	mem := authz.NewMemory()
+	mods := modules.Available()
+	reg, err := modules.Registry(mods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := testdb.Open(t, modules.Migrations(mods)...)
+	files, _ := modules.Model(mods)
+	model, err := authz.BuildModel(files...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := authz.NewMemory(model)
 	outbox := authz.NewOutbox(pool, mem)
-	biz := business.NewService(pool, mem, outbox)
+	biz := business.NewService(pool, mem, outbox, reg)
+	modules.Wire(mods, pool, biz)
 	r := httpapi.NewRouter(httpapi.Deps{
 		Auth:        headerAuth{},
 		Users:       users.NewStore(pool),
 		Authz:       mem,
 		AdminEmails: []string{"op@example.com"},
-		Features: []httpapi.Feature{
-			business.NewHandlers(biz, mem),
-			catalog.NewHandlers(catalog.NewService(pool, biz)),
-			inventory.NewHandlers(inventory.NewService(pool, biz)),
-			sales.NewHandlers(sales.NewService(pool, biz)),
-		},
+		Features:    []httpapi.Feature{business.NewHandlers(biz, mem)},
+		Modules:     reg,
+		Pool:        pool,
 	})
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
@@ -117,11 +123,11 @@ func (e *env) must(want int, u user, method, path string, body any, out any) {
 }
 
 type bizResp struct {
-	ID    string `json:"id"`
-	Plan  string `json:"plan"`
-	Usage struct {
-		Stores, ActiveProducts int
-	} `json:"usage"`
+	ID      string          `json:"id"`
+	Plan    string          `json:"plan"`
+	Modules []string        `json:"modules"`
+	Usage   map[string]int  `json:"usage"`
+	Limits  map[string]*int `json:"limits"`
 }
 
 type storeResp struct {
@@ -158,7 +164,7 @@ type productResp struct {
 func (e *env) product(owner user, bid string, body map[string]any) productResp {
 	e.t.Helper()
 	var p productResp
-	e.must(201, owner, "POST", "/businesses/"+bid+"/products", body, &p)
+	e.must(201, owner, "POST", "/businesses/"+bid+"/retail/products", body, &p)
 	return p
 }
 
@@ -167,10 +173,22 @@ func TestUnauthenticated(t *testing.T) {
 	if got := e.do(user{}, "GET", "/me", nil, nil); got != 401 {
 		t.Fatalf("status %d", got)
 	}
-	var plans []map[string]any
+	var plans []struct {
+		ID     string
+		Limits map[string]*int
+	}
 	e.must(200, user{}, "GET", "/public/plans", nil, &plans)
-	if len(plans) != 2 || plans[0]["maxActiveProducts"].(float64) != 100 || plans[1]["maxStores"] != nil {
-		t.Fatalf("plans = %v", plans)
+	if len(plans) != 2 || *plans[0].Limits["retail.active_products"] != 100 || *plans[0].Limits["stores"] != 1 ||
+		plans[1].Limits["stores"] != nil || plans[1].Limits["retail.active_products"] != nil {
+		t.Fatalf("plans = %+v", plans)
+	}
+	var mods []struct {
+		ID    string
+		Roles []struct{ ID string }
+	}
+	e.must(200, user{}, "GET", "/public/modules", nil, &mods)
+	if len(mods) < 2 || mods[0].ID != "core" || mods[0].Roles[0].ID != "manager" {
+		t.Fatalf("modules = %+v", mods)
 	}
 }
 
@@ -190,8 +208,8 @@ func TestFreePlanLimitsAndUpgrade(t *testing.T) {
 	for i := range 100 {
 		e.product(owner, bid, map[string]any{"name": fmt.Sprintf("Item %03d", i), "price": 1000, "barcode": fmt.Sprintf("890%010d", i)})
 	}
-	if got := e.do(owner, "POST", "/businesses/"+bid+"/products", map[string]any{"name": "One too many", "price": 10}, &er); got != 402 ||
-		er.Limit != "active_products" || er.Max != 100 {
+	if got := e.do(owner, "POST", "/businesses/"+bid+"/retail/products", map[string]any{"name": "One too many", "price": 10}, &er); got != 402 ||
+		er.Limit != "retail.active_products" || er.Max != 100 {
 		t.Fatalf("101st active product: %d %+v", got, er)
 	}
 	inactive := e.product(owner, bid, map[string]any{"name": "Seasonal", "price": 500, "active": false})
@@ -199,7 +217,7 @@ func TestFreePlanLimitsAndUpgrade(t *testing.T) {
 		t.Fatal("should be inactive")
 	}
 	activate := map[string]any{"name": "Seasonal", "price": 500, "active": true}
-	if got := e.do(owner, "PUT", "/businesses/"+bid+"/products/"+inactive.ID, activate, &er); got != 402 {
+	if got := e.do(owner, "PUT", "/businesses/"+bid+"/retail/products/"+inactive.ID, activate, &er); got != 402 {
 		t.Fatalf("activate over limit: %d", got)
 	}
 	// Archive one, then the seasonal product fits.
@@ -207,16 +225,17 @@ func TestFreePlanLimitsAndUpgrade(t *testing.T) {
 		Items []productResp
 		Total int
 	}
-	e.must(200, owner, "GET", "/businesses/"+bid+"/products?active=true&limit=1", nil, &page)
+	e.must(200, owner, "GET", "/businesses/"+bid+"/retail/products?active=true&limit=1", nil, &page)
 	if page.Total != 100 {
 		t.Fatalf("active total = %d", page.Total)
 	}
-	e.must(204, owner, "DELETE", "/businesses/"+bid+"/products/"+page.Items[0].ID, nil, nil)
-	e.must(200, owner, "PUT", "/businesses/"+bid+"/products/"+inactive.ID, activate, nil)
+	e.must(204, owner, "DELETE", "/businesses/"+bid+"/retail/products/"+page.Items[0].ID, nil, nil)
+	e.must(200, owner, "PUT", "/businesses/"+bid+"/retail/products/"+inactive.ID, activate, nil)
 
 	var b bizResp
 	e.must(200, owner, "GET", "/businesses/"+bid, nil, &b)
-	if b.Usage.ActiveProducts != 100 || b.Usage.Stores != 1 || b.Plan != "free" {
+	if b.Usage["retail.active_products"] != 100 || b.Usage["stores"] != 1 || b.Plan != "free" || len(b.Modules) != 1 ||
+		*b.Limits["retail.active_products"] != 100 {
 		t.Fatalf("business = %+v", b)
 	}
 
@@ -232,7 +251,7 @@ func TestFreePlanLimitsAndUpgrade(t *testing.T) {
 	e.must(201, owner, "POST", "/businesses/"+bid+"/stores", map[string]any{"name": "North", "code": "N1", "timezone": "Asia/Kolkata"}, nil)
 
 	// Duplicate barcode.
-	if got := e.do(owner, "POST", "/businesses/"+bid+"/products", map[string]any{"name": "Dup", "price": 1, "barcode": "8900000000001"}, &er); got != 409 ||
+	if got := e.do(owner, "POST", "/businesses/"+bid+"/retail/products", map[string]any{"name": "Dup", "price": 1, "barcode": "8900000000001"}, &er); got != 409 ||
 		er.Field != "barcode" {
 		t.Fatalf("duplicate barcode: %d %+v", got, er)
 	}
@@ -259,8 +278,8 @@ func TestSaleRefundAndReport(t *testing.T) {
 	bid, sid := e.newBusiness(owner, true)
 	rice := e.product(owner, bid, map[string]any{"name": "Basmati rice", "unit": "kg", "price": 12000, "taxRateBps": 500, "barcode": "8901"})
 	soap := e.product(owner, bid, map[string]any{"name": "Soap", "price": 4500, "taxRateBps": 1800, "barcode": "8902"})
-	e.must(200, owner, "POST", "/stores/"+sid+"/inventory/adjustments", map[string]any{"productId": rice.ID, "change": 50, "reason": "receive"}, nil)
-	e.must(200, owner, "PUT", "/stores/"+sid+"/inventory/"+soap.ID, map[string]any{"priceOverride": 4000, "reorderLevel": 5}, nil)
+	e.must(200, owner, "POST", "/stores/"+sid+"/retail/inventory/adjustments", map[string]any{"productId": rice.ID, "change": 50, "reason": "receive"}, nil)
+	e.must(200, owner, "PUT", "/stores/"+sid+"/retail/inventory/"+soap.ID, map[string]any{"priceOverride": 4000, "reorderLevel": 5}, nil)
 
 	// The cashier must have signed in once before being added.
 	e.must(200, cashier, "GET", "/me", nil, nil)
@@ -274,7 +293,7 @@ func TestSaleRefundAndReport(t *testing.T) {
 		}
 		Total int
 	}
-	e.must(200, cashier, "GET", "/stores/"+sid+"/catalog?barcode=8902", nil, &catalogPage)
+	e.must(200, cashier, "GET", "/stores/"+sid+"/retail/catalog?barcode=8902", nil, &catalogPage)
 	if catalogPage.Total != 1 || catalogPage.Items[0].StorePrice != 4000 {
 		t.Fatalf("catalog = %+v", catalogPage)
 	}
@@ -289,25 +308,25 @@ func TestSaleRefundAndReport(t *testing.T) {
 		"payments": []map[string]any{{"method": "upi", "amount": 10000}, {"method": "cash", "amount": 20000}},
 	}
 	var s saleResp
-	e.must(201, cashier, "POST", "/stores/"+sid+"/sales", sale, &s)
+	e.must(201, cashier, "POST", "/stores/"+sid+"/retail/sales", sale, &s)
 	if s.Subtotal != 26000 || s.Discount != 1000 || s.Total != 25000 || s.Tax != 857+1068 || s.Change != 5000 || s.ReceiptNo != "MAIN-000001" {
 		t.Fatalf("sale = %+v", s)
 	}
 	// Resent from an offline queue: same sale, 200.
 	var again saleResp
-	e.must(200, cashier, "POST", "/stores/"+sid+"/sales", sale, &again)
+	e.must(200, cashier, "POST", "/stores/"+sid+"/retail/sales", sale, &again)
 	if again.Number != s.Number {
 		t.Fatal("resend made a new sale")
 	}
 	// Paying less than the total is refused.
 	short := map[string]any{"id": uuid.NewString(), "lines": []map[string]any{{"productId": soap.ID, "quantity": 1}},
 		"payments": []map[string]any{{"method": "card", "amount": 3999}}}
-	if got := e.do(cashier, "POST", "/stores/"+sid+"/sales", short, nil); got != 422 {
+	if got := e.do(cashier, "POST", "/stores/"+sid+"/retail/sales", short, nil); got != 422 {
 		t.Fatalf("short payment: %d", got)
 	}
 	// Card can't be overpaid.
 	short["payments"] = []map[string]any{{"method": "card", "amount": 5000}}
-	if got := e.do(cashier, "POST", "/stores/"+sid+"/sales", short, nil); got != 422 {
+	if got := e.do(cashier, "POST", "/stores/"+sid+"/retail/sales", short, nil); got != 422 {
 		t.Fatalf("card overpay: %d", got)
 	}
 
@@ -317,7 +336,7 @@ func TestSaleRefundAndReport(t *testing.T) {
 			Quantity float64
 		}
 	}
-	e.must(200, owner, "GET", "/stores/"+sid+"/inventory?q=rice", nil, &inv)
+	e.must(200, owner, "GET", "/stores/"+sid+"/retail/inventory?q=rice", nil, &inv)
 	if inv.Items[0].Quantity != 48.5 {
 		t.Fatalf("rice stock = %v", inv.Items[0].Quantity)
 	}
@@ -331,35 +350,35 @@ func TestSaleRefundAndReport(t *testing.T) {
 		body   any
 		want   int
 	}{
-		{cashier, "POST", "/stores/" + sid + "/sales/" + saleID + "/refunds", refund, 403},
-		{cashier, "GET", "/stores/" + sid + "/inventory", nil, 403},
-		{cashier, "POST", "/businesses/" + bid + "/products", map[string]any{"name": "x", "price": 1}, 403},
-		{cashier, "GET", "/stores/" + sid + "/reports/daily", nil, 403},
-		{stranger, "GET", "/stores/" + sid + "/sales/" + saleID, nil, 404},
+		{cashier, "POST", "/stores/" + sid + "/retail/sales/" + saleID + "/refunds", refund, 403},
+		{cashier, "GET", "/stores/" + sid + "/retail/inventory", nil, 403},
+		{cashier, "POST", "/businesses/" + bid + "/retail/products", map[string]any{"name": "x", "price": 1}, 403},
+		{cashier, "GET", "/stores/" + sid + "/retail/reports/daily", nil, 403},
+		{stranger, "GET", "/stores/" + sid + "/retail/sales/" + saleID, nil, 404},
 		{stranger, "GET", "/businesses/" + bid, nil, 404},
-		{stranger, "POST", "/stores/" + sid + "/sales", sale, 404},
+		{stranger, "POST", "/stores/" + sid + "/retail/sales", sale, 404},
 	} {
 		if got := e.do(c.u, c.method, c.path, c.body, nil); got != c.want {
 			t.Errorf("%s %s %s: %d, want %d", c.u.email, c.method, c.path, got, c.want)
 		}
 	}
 	var cashierSale saleResp
-	e.must(200, cashier, "GET", "/stores/"+sid+"/sales/"+saleID, nil, &cashierSale)
+	e.must(200, cashier, "GET", "/stores/"+sid+"/retail/sales/"+saleID, nil, &cashierSale)
 
 	// Refund the two soaps one at a time: the shares add up to the line total exactly.
 	var r1, r2 struct{ Amount, Tax int64 }
-	e.must(201, owner, "POST", "/stores/"+sid+"/sales/"+saleID+"/refunds", refund, &r1)
-	e.must(201, owner, "POST", "/stores/"+sid+"/sales/"+saleID+"/refunds", refund, &r1) // resend: same refund
+	e.must(201, owner, "POST", "/stores/"+sid+"/retail/sales/"+saleID+"/refunds", refund, &r1)
+	e.must(201, owner, "POST", "/stores/"+sid+"/retail/sales/"+saleID+"/refunds", refund, &r1) // resend: same refund
 	refund2 := map[string]any{"id": uuid.NewString(), "method": "cash", "lines": []map[string]any{{"lineId": s.Lines[1].ID, "quantity": 1}}}
-	e.must(201, owner, "POST", "/stores/"+sid+"/sales/"+saleID+"/refunds", refund2, &r2)
+	e.must(201, owner, "POST", "/stores/"+sid+"/retail/sales/"+saleID+"/refunds", refund2, &r2)
 	if r1.Amount+r2.Amount != 7000 || r1.Tax+r2.Tax != 1068 {
 		t.Fatalf("refunds %+v %+v", r1, r2)
 	}
 	refund2["id"] = uuid.NewString()
-	if got := e.do(owner, "POST", "/stores/"+sid+"/sales/"+saleID+"/refunds", refund2, nil); got != 422 {
+	if got := e.do(owner, "POST", "/stores/"+sid+"/retail/sales/"+saleID+"/refunds", refund2, nil); got != 422 {
 		t.Fatalf("over-refund: %d", got)
 	}
-	e.must(200, owner, "GET", "/stores/"+sid+"/sales/"+saleID, nil, &s)
+	e.must(200, owner, "GET", "/stores/"+sid+"/retail/sales/"+saleID, nil, &s)
 	if s.Status != "partially_refunded" || s.Refunded != 7000 {
 		t.Fatalf("after refunds: %s %d", s.Status, s.Refunded)
 	}
@@ -372,7 +391,7 @@ func TestSaleRefundAndReport(t *testing.T) {
 		Net        int64
 		ByMethod   map[string]int64
 	}
-	e.must(200, owner, "GET", "/stores/"+sid+"/reports/daily", nil, &rep)
+	e.must(200, owner, "GET", "/stores/"+sid+"/retail/reports/daily", nil, &rep)
 	if rep.SalesCount != 1 || rep.ItemsSold != 3.5 || rep.Total != 25000 || rep.Refunds != 7000 || rep.Net != 18000 ||
 		rep.ByMethod["upi"] != 10000 || rep.ByMethod["cash"] != 20000-5000-7000 {
 		t.Fatalf("report = %+v", rep)
@@ -382,7 +401,7 @@ func TestSaleRefundAndReport(t *testing.T) {
 		Items []saleResp
 		Total int
 	}
-	e.must(200, cashier, "GET", "/stores/"+sid+"/sales?q=main-000001", nil, &list)
+	e.must(200, cashier, "GET", "/stores/"+sid+"/retail/sales?q=main-000001", nil, &list)
 	if list.Total != 1 || len(list.Items[0].Lines) != 2 {
 		t.Fatalf("list = %+v", list)
 	}
@@ -398,7 +417,7 @@ func TestTaxExclusivePrices(t *testing.T) {
 	bs = me.Businesses
 	p := e.product(owner, bs[0].ID, map[string]any{"name": "Notebook", "price": 9999, "taxRateBps": 1200})
 	var s saleResp
-	e.must(201, owner, "POST", "/stores/"+sid+"/sales", map[string]any{"id": uuid.NewString(),
+	e.must(201, owner, "POST", "/stores/"+sid+"/retail/sales", map[string]any{"id": uuid.NewString(),
 		"lines":    []map[string]any{{"productId": p.ID, "quantity": 3}},
 		"payments": []map[string]any{{"method": "card", "amount": 33597}}}, &s)
 	// 299.97 + 12% = 35.9964 → 36.00 tax, 335.97 total
@@ -452,7 +471,7 @@ func TestStaffRoles(t *testing.T) {
 	}
 	// Removing the cashier takes their access away at once.
 	e.must(204, manager, "DELETE", "/stores/"+sid+"/members/"+cashier.id, nil, nil)
-	if got := e.do(cashier, "GET", "/stores/"+sid+"/catalog", nil, nil); got != 404 {
+	if got := e.do(cashier, "GET", "/stores/"+sid+"/retail/catalog", nil, nil); got != 404 {
 		t.Fatalf("removed cashier: %d", got)
 	}
 }
@@ -466,14 +485,14 @@ func TestSalesDateFilterUsesStoreTimezone(t *testing.T) {
 	d := time.Now().UTC().AddDate(0, 0, -2)
 	at := time.Date(d.Year(), d.Month(), d.Day(), 20, 0, 0, 0, time.UTC)
 	utcDay, kolkataDay := at.Format("2006-01-02"), at.AddDate(0, 0, 1).Format("2006-01-02")
-	e.must(201, owner, "POST", "/stores/"+sid+"/sales", map[string]any{"id": uuid.NewString(), "occurredAt": at.Format(time.RFC3339),
+	e.must(201, owner, "POST", "/stores/"+sid+"/retail/sales", map[string]any{"id": uuid.NewString(), "occurredAt": at.Format(time.RFC3339),
 		"lines": []map[string]any{{"productId": p.ID, "quantity": 1}}, "payments": []map[string]any{{"method": "cash", "amount": 3000}}}, nil)
 	var list struct{ Total int }
-	e.must(200, owner, "GET", "/stores/"+sid+"/sales?from="+kolkataDay+"&to="+kolkataDay, nil, &list)
+	e.must(200, owner, "GET", "/stores/"+sid+"/retail/sales?from="+kolkataDay+"&to="+kolkataDay, nil, &list)
 	if list.Total != 1 {
 		t.Fatalf("%s (Kolkata) total = %d", kolkataDay, list.Total)
 	}
-	e.must(200, owner, "GET", "/stores/"+sid+"/sales?from="+utcDay+"&to="+utcDay, nil, &list)
+	e.must(200, owner, "GET", "/stores/"+sid+"/retail/sales?from="+utcDay+"&to="+utcDay, nil, &list)
 	if list.Total != 0 {
 		t.Fatalf("%s (Kolkata) total = %d", utcDay, list.Total)
 	}

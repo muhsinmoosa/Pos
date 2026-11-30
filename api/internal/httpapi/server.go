@@ -11,10 +11,12 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
+	"github.com/muhsinmoosa/pos/api/internal/module"
 )
 
 // Feature registers a feature's routes.
@@ -55,6 +57,9 @@ type Deps struct {
 	CORSOrigins []string
 	AuthConfig  AuthConfig
 	Features    []Feature
+	// Modules are mounted under /businesses/:bid/<id> and /stores/:sid/<id>, gated on business_modules.
+	Modules *module.Registry
+	Pool    *pgxpool.Pool
 }
 
 func NewRouter(d Deps) *gin.Engine {
@@ -91,6 +96,9 @@ func NewRouter(d Deps) *gin.Engine {
 	authed := r.Group("/", auth.Require(d.Auth), syncUser(d))
 	for _, f := range d.Features {
 		f.RegisterAuthed(authed)
+	}
+	if d.Modules != nil {
+		d.Modules.Mount(authed, d.Pool)
 	}
 	return r
 }

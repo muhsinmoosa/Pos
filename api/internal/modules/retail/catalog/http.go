@@ -29,15 +29,16 @@ func listQuery(c *gin.Context) ListQuery {
 	return q
 }
 
-func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
-	r.GET("/businesses/:bid/categories", func(c *gin.Context) {
+// RegisterBusiness adds routes under /businesses/:bid/retail.
+func (h *Handlers) RegisterBusiness(r gin.IRoutes) {
+	r.GET("/categories", func(c *gin.Context) {
 		cs, err := h.svc.Categories(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
 		apperr.Reply(c, http.StatusOK, cs, err)
 	})
 	type catIn struct {
 		Name string `json:"name"`
 	}
-	r.POST("/businesses/:bid/categories", func(c *gin.Context) {
+	r.POST("/categories", func(c *gin.Context) {
 		var in catIn
 		if err := apperr.Bind(c, &in); err != nil {
 			apperr.Write(c, err)
@@ -46,7 +47,7 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		cat, err := h.svc.SaveCategory(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), "", in.Name)
 		apperr.Reply(c, http.StatusCreated, cat, err)
 	})
-	r.PUT("/businesses/:bid/categories/:cid", func(c *gin.Context) {
+	r.PUT("/categories/:cid", func(c *gin.Context) {
 		var in catIn
 		if err := apperr.Bind(c, &in); err != nil {
 			apperr.Write(c, err)
@@ -55,16 +56,16 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		cat, err := h.svc.SaveCategory(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("cid"), in.Name)
 		apperr.Reply(c, http.StatusOK, cat, err)
 	})
-	r.DELETE("/businesses/:bid/categories/:cid", func(c *gin.Context) {
+	r.DELETE("/categories/:cid", func(c *gin.Context) {
 		err := h.svc.DeleteCategory(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("cid"))
 		apperr.Reply(c, http.StatusNoContent, nil, err)
 	})
 
-	r.GET("/businesses/:bid/products", func(c *gin.Context) {
+	r.GET("/products", func(c *gin.Context) {
 		items, total, err := h.svc.ListProducts(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), listQuery(c))
 		apperr.Reply(c, http.StatusOK, gin.H{"items": items, "total": total}, err)
 	})
-	r.POST("/businesses/:bid/products", func(c *gin.Context) {
+	r.POST("/products", func(c *gin.Context) {
 		var in ProductInput
 		if err := apperr.Bind(c, &in); err != nil {
 			apperr.Write(c, err)
@@ -73,11 +74,11 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		p, err := h.svc.CreateProduct(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), in)
 		apperr.Reply(c, http.StatusCreated, p, err)
 	})
-	r.GET("/businesses/:bid/products/:pid", func(c *gin.Context) {
+	r.GET("/products/:pid", func(c *gin.Context) {
 		p, err := h.svc.GetProduct(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("pid"))
 		apperr.Reply(c, http.StatusOK, p, err)
 	})
-	r.PUT("/businesses/:bid/products/:pid", func(c *gin.Context) {
+	r.PUT("/products/:pid", func(c *gin.Context) {
 		var in ProductInput
 		if err := apperr.Bind(c, &in); err != nil {
 			apperr.Write(c, err)
@@ -86,12 +87,16 @@ func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 		p, err := h.svc.UpdateProduct(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("pid"), in)
 		apperr.Reply(c, http.StatusOK, p, err)
 	})
-	r.DELETE("/businesses/:bid/products/:pid", func(c *gin.Context) {
+	r.DELETE("/products/:pid", func(c *gin.Context) {
 		err := h.svc.ArchiveProduct(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("pid"))
 		apperr.Reply(c, http.StatusNoContent, nil, err)
 	})
 
-	r.GET("/stores/:sid/catalog", func(c *gin.Context) {
+}
+
+// RegisterStore adds routes under /stores/:sid/retail.
+func (h *Handlers) RegisterStore(r gin.IRoutes) {
+	r.GET("/catalog", func(c *gin.Context) {
 		var since *time.Time
 		if v := c.Query("updatedSince"); v != "" {
 			t, err := time.Parse(time.RFC3339Nano, v)

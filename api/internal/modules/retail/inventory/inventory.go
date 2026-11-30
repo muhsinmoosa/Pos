@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
-	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
-	"github.com/muhsinmoosa/pos/api/internal/catalog"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/catalog"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/perm"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
 )
 
@@ -39,8 +39,8 @@ type Item struct {
 const itemSelect = `SELECT p.id, p.business_id, p.name, p.sku, p.barcode, p.category_id, p.unit, p.price, p.cost,
 	p.tax_rate_bps, p.active, p.created_at, p.updated_at,
 	COALESCE(i.quantity_milli, 0), COALESCE(i.reorder_milli, 0), i.price_override, i.updated_at
-	FROM stores s JOIN products p ON p.business_id = s.business_id AND NOT p.archived
-	LEFT JOIN inventory i ON i.store_id = s.id AND i.product_id = p.id`
+	FROM stores s JOIN retail_products p ON p.business_id = s.business_id AND NOT p.archived
+	LEFT JOIN retail_inventory i ON i.store_id = s.id AND i.product_id = p.id`
 
 func scanItem(row pgx.Row) (Item, error) {
 	var it Item
@@ -54,9 +54,9 @@ func scanItem(row pgx.Row) (Item, error) {
 
 // requireRead: managers (inventory) and anyone who sees the store's reports.
 func (s *Service) requireRead(ctx context.Context, userID, storeID string) error {
-	err := s.biz.RequireStore(ctx, userID, authz.CanManageInventory, storeID)
+	err := s.biz.RequireStore(ctx, userID, perm.CanManageInventory, storeID)
 	if errors.Is(err, apperr.ErrForbidden) {
-		return s.biz.RequireStore(ctx, userID, authz.CanViewReports, storeID)
+		return s.biz.RequireStore(ctx, userID, perm.CanViewReports, storeID)
 	}
 	return err
 }
@@ -125,7 +125,7 @@ var reasons = map[string]bool{"receive": true, "count": true, "damage": true, "r
 
 // Adjust changes a product's stock in a store and logs the movement.
 func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustment) (Item, error) {
-	if err := s.biz.RequireStore(ctx, userID, authz.CanManageInventory, storeID); err != nil {
+	if err := s.biz.RequireStore(ctx, userID, perm.CanManageInventory, storeID); err != nil {
 		return Item{}, err
 	}
 	if !apperr.IsUUID(a.ProductID) {
@@ -158,7 +158,7 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 			return err
 		}
 		var current int64
-		if err := tx.QueryRow(ctx, `SELECT quantity_milli FROM inventory WHERE store_id = $1 AND product_id = $2 FOR UPDATE`,
+		if err := tx.QueryRow(ctx, `SELECT quantity_milli FROM retail_inventory WHERE store_id = $1 AND product_id = $2 FOR UPDATE`,
 			storeID, a.ProductID).Scan(&current); err != nil {
 			return err
 		}
@@ -166,11 +166,11 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 			change = setTo - current
 		}
 		if change != 0 {
-			if _, err := tx.Exec(ctx, `UPDATE inventory SET quantity_milli = quantity_milli + $3, updated_at = now()
+			if _, err := tx.Exec(ctx, `UPDATE retail_inventory SET quantity_milli = quantity_milli + $3, updated_at = now()
 				WHERE store_id = $1 AND product_id = $2`, storeID, a.ProductID, change); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO stock_movements (store_id, product_id, change_milli, reason, note, user_id)
+			if _, err := tx.Exec(ctx, `INSERT INTO retail_stock_movements (store_id, product_id, change_milli, reason, note, user_id)
 				VALUES ($1, $2, $3, $4, $5, $6)`, storeID, a.ProductID, change, a.Reason, strings.TrimSpace(a.Note), userID); err != nil {
 				return err
 			}
@@ -184,8 +184,8 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 
 // ensureRow creates the inventory row for a product of the store's business, or returns not found.
 func ensureRow(ctx context.Context, tx pgx.Tx, storeID, productID string) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO inventory (store_id, product_id, business_id)
-		SELECT s.id, p.id, s.business_id FROM stores s JOIN products p ON p.business_id = s.business_id AND NOT p.archived
+	tag, err := tx.Exec(ctx, `INSERT INTO retail_inventory (store_id, product_id, business_id)
+		SELECT s.id, p.id, s.business_id FROM stores s JOIN retail_products p ON p.business_id = s.business_id AND NOT p.archived
 		WHERE s.id = $1 AND p.id = $2
 		ON CONFLICT (store_id, product_id) DO NOTHING`, storeID, productID)
 	if err != nil {
@@ -193,7 +193,7 @@ func ensureRow(ctx context.Context, tx pgx.Tx, storeID, productID string) error 
 	}
 	if tag.RowsAffected() == 0 {
 		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory WHERE store_id = $1 AND product_id = $2)`,
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM retail_inventory WHERE store_id = $1 AND product_id = $2)`,
 			storeID, productID).Scan(&exists); err != nil {
 			return err
 		}
@@ -211,7 +211,7 @@ type Settings struct {
 
 // UpdateSettings sets the store price (null = product price) and the reorder level.
 func (s *Service) UpdateSettings(ctx context.Context, userID, storeID, productID string, in Settings) (Item, error) {
-	if err := s.biz.RequireStore(ctx, userID, authz.CanManageInventory, storeID); err != nil {
+	if err := s.biz.RequireStore(ctx, userID, perm.CanManageInventory, storeID); err != nil {
 		return Item{}, err
 	}
 	if !apperr.IsUUID(productID) {
@@ -232,7 +232,7 @@ func (s *Service) UpdateSettings(ctx context.Context, userID, storeID, productID
 			}
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE inventory SET price_override = $3, reorder_milli = $4, updated_at = now()
+		if _, err := tx.Exec(ctx, `UPDATE retail_inventory SET price_override = $3, reorder_milli = $4, updated_at = now()
 			WHERE store_id = $1 AND product_id = $2`, storeID, productID, in.PriceOverride, reorder); err != nil {
 			return err
 		}
@@ -263,7 +263,7 @@ func (s *Service) Movements(ctx context.Context, userID, storeID, productID stri
 		return nil, apperr.ErrNotFound
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id, product_id, change_milli, reason, note, sale_id, user_id, created_at
-		FROM stock_movements WHERE store_id = $1 AND product_id = $2 ORDER BY created_at DESC LIMIT 200`, storeID, productID)
+		FROM retail_stock_movements WHERE store_id = $1 AND product_id = $2 ORDER BY created_at DESC LIMIT 200`, storeID, productID)
 	if err != nil {
 		return nil, err
 	}

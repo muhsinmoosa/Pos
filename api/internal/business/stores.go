@@ -15,27 +15,35 @@ import (
 )
 
 type Store struct {
-	ID         string    `json:"id"`
-	BusinessID string    `json:"businessId"`
-	Name       string    `json:"name"`
-	Code       string    `json:"code"`
-	Address    string    `json:"address"`
-	Phone      string    `json:"phone"`
-	Timezone   string    `json:"timezone"`
-	Role       string    `json:"role"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID         string `json:"id"`
+	BusinessID string `json:"businessId"`
+	Name       string `json:"name"`
+	Code       string `json:"code"`
+	Address    string `json:"address"`
+	Phone      string `json:"phone"`
+	Timezone   string `json:"timezone"`
+	// Role is the caller's main role here: their business role (owner/admin) if any, else a store role.
+	Role string `json:"role"`
+	// Roles are the caller's store roles here (manager, cashier, receptionist…), on top of any business role.
+	Roles     []string  `json:"roles"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
-// The caller's effective role in a store: business owner/admin first, else the store role.
+// The caller's roles in a store ($1 = user): business owner/admin, and store roles.
 const storeSelect = `SELECT s.id, s.business_id, s.name, s.code, s.address, s.phone, s.timezone, s.created_at,
-	COALESCE(bm.role, sm.role, '')
+	COALESCE(bm.role, ''),
+	ARRAY(SELECT sm.role FROM store_members sm WHERE sm.store_id = s.id AND sm.user_id = $1 ORDER BY sm.role = 'manager' DESC, sm.role)
 	FROM stores s
-	LEFT JOIN business_members bm ON bm.business_id = s.business_id AND bm.user_id = $1
-	LEFT JOIN store_members sm ON sm.store_id = s.id AND sm.user_id = $1`
+	LEFT JOIN business_members bm ON bm.business_id = s.business_id AND bm.user_id = $1`
+
+const isStaff = `EXISTS (SELECT 1 FROM store_members sm WHERE sm.store_id = s.id AND sm.user_id = $1)`
 
 func scanStore(row pgx.Row) (Store, error) {
 	var st Store
-	err := row.Scan(&st.ID, &st.BusinessID, &st.Name, &st.Code, &st.Address, &st.Phone, &st.Timezone, &st.CreatedAt, &st.Role)
+	err := row.Scan(&st.ID, &st.BusinessID, &st.Name, &st.Code, &st.Address, &st.Phone, &st.Timezone, &st.CreatedAt, &st.Role, &st.Roles)
+	if st.Role == "" && len(st.Roles) > 0 {
+		st.Role = st.Roles[0]
+	}
 	return st, err
 }
 
@@ -91,7 +99,7 @@ func (s *Service) ListStores(ctx context.Context, userID, businessID string) ([]
 	}
 	q := storeSelect + ` WHERE s.business_id = $2`
 	if !all {
-		q += ` AND sm.user_id IS NOT NULL`
+		q += ` AND ` + isStaff
 	}
 	rows, err := s.pool.Query(ctx, q+` ORDER BY s.created_at`, userID, businessID)
 	if err != nil {
@@ -102,7 +110,7 @@ func (s *Service) ListStores(ctx context.Context, userID, businessID string) ([]
 
 // MyStores lists every store the user works in, across businesses.
 func (s *Service) MyStores(ctx context.Context, userID string) ([]Store, error) {
-	rows, err := s.pool.Query(ctx, storeSelect+` WHERE bm.user_id IS NOT NULL OR sm.user_id IS NOT NULL
+	rows, err := s.pool.Query(ctx, storeSelect+` WHERE bm.user_id IS NOT NULL OR `+isStaff+`
 		ORDER BY s.business_id, s.created_at`, userID)
 	if err != nil {
 		return nil, err
@@ -110,7 +118,7 @@ func (s *Service) MyStores(ctx context.Context, userID string) ([]Store, error) 
 	return scanStores(rows)
 }
 
-// CreateStore adds a store if the plan allows another one (free: 1).
+// CreateStore adds a location if the plan allows another one (limit "stores"; free: 1).
 func (s *Service) CreateStore(ctx context.Context, userID, businessID string, in StoreInput) (Store, error) {
 	if !apperr.IsUUID(businessID) {
 		return Store{}, apperr.ErrNotFound
@@ -123,22 +131,12 @@ func (s *Service) CreateStore(ctx context.Context, userID, businessID string, in
 	}
 	var id string
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Lock the business row: two concurrent creates can't both pass the limit check.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM businesses WHERE id = $1 FOR UPDATE`, businessID); err != nil {
-			return err
-		}
-		st, err := s.Settings(ctx, tx, businessID)
+		err := s.CheckLimit(ctx, tx, businessID, "stores", func() (n int, err error) {
+			err = tx.QueryRow(ctx, `SELECT count(*) FROM stores WHERE business_id = $1`, businessID).Scan(&n)
+			return n, err
+		})
 		if err != nil {
 			return err
-		}
-		if max := st.Plan.MaxStores; max != nil {
-			var n int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM stores WHERE business_id = $1`, businessID).Scan(&n); err != nil {
-				return err
-			}
-			if n >= *max {
-				return &apperr.PlanLimit{Limit: "stores", Max: *max}
-			}
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO stores (business_id, name, code, address, phone, timezone)
 			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, businessID, in.Name, in.Code, in.Address, in.Phone, in.Timezone).Scan(&id)

@@ -1,9 +1,12 @@
-// Package business manages businesses (tenants), their stores, staff and plan limits.
+// Package business is the core of the platform: businesses (tenants), their locations (stores), staff, the modules
+// each business has turned on, and plan limits. It knows nothing about any industry; modules
+// (internal/modules/<id>) build on it through RequireBusiness, RequireStore, CheckLimit and Settings.
 package business
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
+	"github.com/muhsinmoosa/pos/api/internal/module"
 	"github.com/muhsinmoosa/pos/api/internal/plans"
 )
 
@@ -23,51 +27,66 @@ type Service struct {
 	pool  *pgxpool.Pool
 	authz authz.Checker
 	fga   Flusher
+	reg   *module.Registry
 }
 
-func NewService(pool *pgxpool.Pool, a authz.Checker, f Flusher) *Service {
-	return &Service{pool: pool, authz: a, fga: f}
+func NewService(pool *pgxpool.Pool, a authz.Checker, f Flusher, reg *module.Registry) *Service {
+	return &Service{pool: pool, authz: a, fga: f, reg: reg}
 }
 
-type Usage struct {
-	Stores         int `json:"stores"`
-	ActiveProducts int `json:"activeProducts"`
-}
+// Registry is the module registry the service was built with.
+func (s *Service) Registry() *module.Registry { return s.reg }
 
 type Business struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	Currency         string     `json:"currency"`
-	Plan             string     `json:"plan"`
-	Limits           plans.Plan `json:"limits"`
-	Usage            Usage      `json:"usage"`
-	PricesIncludeTax bool       `json:"pricesIncludeTax"`
-	ReceiptFooter    string     `json:"receiptFooter"`
-	Role             string     `json:"role,omitempty"`
-	CreatedAt        time.Time  `json:"createdAt"`
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Currency         string          `json:"currency"`
+	Plan             string          `json:"plan"`
+	Modules          []string        `json:"modules"`
+	Limits           map[string]*int `json:"limits"` // limit key → max on this plan (null = unlimited)
+	Usage            map[string]int  `json:"usage"`  // limit key → current count
+	PricesIncludeTax bool            `json:"pricesIncludeTax"`
+	ReceiptFooter    string          `json:"receiptFooter"`
+	Role             string          `json:"role,omitempty"`
+	CreatedAt        time.Time       `json:"createdAt"`
 }
 
 const businessCols = `b.id, b.name, b.currency, b.plan, b.prices_include_tax, b.receipt_footer, b.created_at,
 	(SELECT count(*) FROM stores s WHERE s.business_id = b.id),
-	(SELECT count(*) FROM products p WHERE p.business_id = b.id AND p.active)`
+	ARRAY(SELECT module FROM business_modules m WHERE m.business_id = b.id ORDER BY module)`
 
 func scanBusiness(row pgx.Row, extra ...any) (Business, error) {
 	var b Business
+	var stores int
 	dest := append([]any{&b.ID, &b.Name, &b.Currency, &b.Plan, &b.PricesIncludeTax, &b.ReceiptFooter, &b.CreatedAt,
-		&b.Usage.Stores, &b.Usage.ActiveProducts}, extra...)
+		&stores, &b.Modules}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return b, err
 	}
-	b.Limits = plans.Get(b.Plan)
+	b.Usage = map[string]int{"stores": stores}
 	return b, nil
 }
 
+// fill adds the plan's limits and the modules' usage counts.
+func (s *Service) fill(ctx context.Context, b *Business) error {
+	b.Limits = s.reg.Plan(plans.ID(b.Plan)).Limits
+	usage, err := s.reg.Usage(ctx, s.pool, b.ID, b.Modules)
+	if err != nil {
+		return err
+	}
+	for k, v := range usage {
+		b.Usage[k] = v
+	}
+	return nil
+}
+
 type CreateInput struct {
-	Name             string `json:"name"`
-	Currency         string `json:"currency"`
-	PricesIncludeTax *bool  `json:"pricesIncludeTax"`
-	StoreName        string `json:"storeName"`
-	Timezone         string `json:"timezone"`
+	Name             string   `json:"name"`
+	Currency         string   `json:"currency"`
+	PricesIncludeTax *bool    `json:"pricesIncludeTax"`
+	StoreName        string   `json:"storeName"`
+	Timezone         string   `json:"timezone"`
+	Modules          []string `json:"modules"` // e.g. ["retail"], ["hotel"], ["hotel", "retail"]; default ["retail"]
 }
 
 func cleanName(field, s string, max int) (string, error) {
@@ -91,7 +110,23 @@ func validTimezone(tz string) (string, error) {
 	return tz, nil
 }
 
-// Create makes a business owned by the caller, on the free plan, with an optional first store.
+func (s *Service) cleanModules(ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		ids = []string{"retail"}
+	}
+	var out []string
+	for _, id := range ids {
+		if !s.reg.Known(id) {
+			return nil, apperr.Invalidf("modules", "unknown module "+id)
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// Create makes a business owned by the caller, on the free plan, with its modules and an optional first location.
 func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Business, error) {
 	name, err := cleanName("name", in.Name, 120)
 	if err != nil {
@@ -112,6 +147,10 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Bu
 	if err != nil {
 		return Business{}, err
 	}
+	mods, err := s.cleanModules(in.Modules)
+	if err != nil {
+		return Business{}, err
+	}
 	var id string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO businesses (name, currency, prices_include_tax, created_by)
@@ -120,6 +159,11 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Bu
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO business_members (business_id, user_id, role) VALUES ($1, $2, 'owner')`, id, userID); err != nil {
 			return err
+		}
+		for _, m := range mods {
+			if _, err := tx.Exec(ctx, `INSERT INTO business_modules (business_id, module) VALUES ($1, $2)`, id, m); err != nil {
+				return err
+			}
 		}
 		writes := []authz.Tuple{
 			{User: authz.User(userID), Relation: "owner", Object: authz.Business(id)},
@@ -183,10 +227,13 @@ func (s *Service) get(ctx context.Context, userID, id string) (Business, error) 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, apperr.ErrNotFound
 	}
+	if err != nil {
+		return b, err
+	}
 	if role != nil {
 		b.Role = *role
 	}
-	return b, err
+	return b, s.fill(ctx, &b)
 }
 
 type UpdateInput struct {
@@ -196,10 +243,7 @@ type UpdateInput struct {
 }
 
 func (s *Service) Update(ctx context.Context, userID, id string, in UpdateInput) (Business, error) {
-	if !apperr.IsUUID(id) {
-		return Business{}, apperr.ErrNotFound
-	}
-	if err := authz.Require(ctx, s.authz, userID, authz.CanManageBusiness, authz.Business(id)); err != nil {
+	if err := s.RequireBusiness(ctx, userID, authz.CanManageBusiness, id); err != nil {
 		return Business{}, err
 	}
 	name, err := cleanName("name", in.Name, 120)
@@ -216,28 +260,92 @@ func (s *Service) Update(ctx context.Context, userID, id string, in UpdateInput)
 	return s.get(ctx, userID, id)
 }
 
-// Settings the till needs (currency, tax mode) for a business.
+// EnableModule turns a module on for a business. Turning it off (DisableModule) keeps its data; its routes answer
+// 404 until it is turned on again.
+func (s *Service) EnableModule(ctx context.Context, userID, id, mod string) (Business, error) {
+	if err := s.RequireBusiness(ctx, userID, authz.CanManageBusiness, id); err != nil {
+		return Business{}, err
+	}
+	if !s.reg.Known(mod) {
+		return Business{}, apperr.ErrNotFound
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO business_modules (business_id, module) VALUES ($1, $2) ON CONFLICT DO NOTHING`, id, mod); err != nil {
+		return Business{}, err
+	}
+	return s.get(ctx, userID, id)
+}
+
+func (s *Service) DisableModule(ctx context.Context, userID, id, mod string) (Business, error) {
+	if err := s.RequireBusiness(ctx, userID, authz.CanManageBusiness, id); err != nil {
+		return Business{}, err
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM businesses WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM business_modules WHERE business_id = $1 AND module <> $2`, id, mod).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return apperr.Invalidf("module", "a business needs at least one module")
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM business_modules WHERE business_id = $1 AND module = $2`, id, mod)
+		if err == nil && tag.RowsAffected() == 0 {
+			return apperr.ErrNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return Business{}, err
+	}
+	return s.get(ctx, userID, id)
+}
+
+// Settings a module needs about a business (currency, tax mode, plan).
 type Settings struct {
 	ID               string
 	Currency         string
 	PricesIncludeTax bool
-	Plan             plans.Plan
+	Plan             plans.ID
 }
 
-func (s *Service) Settings(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, id string) (Settings, error) {
+func (s *Service) Settings(ctx context.Context, q module.Querier, id string) (Settings, error) {
 	var st Settings
 	var plan string
 	err := q.QueryRow(ctx, `SELECT id, currency, prices_include_tax, plan FROM businesses WHERE id = $1`, id).
 		Scan(&st.ID, &st.Currency, &st.PricesIncludeTax, &plan)
-	st.Plan = plans.Get(plan)
+	st.Plan = plans.Get(plan).ID
 	return st, err
 }
 
-// SetPlan changes a business's plan (platform operators; billing integration calls this too).
-// Downgrading never deletes anything: extra stores keep working, but no new store or active product can be
-// added until usage is under the free limits.
+// CheckLimit enforces a plan limit inside the caller's transaction: it locks the business row (so concurrent
+// requests can't both pass), and if the plan limits key, calls count and refuses with a 402 plan_limit when the
+// count has reached the maximum. Call it before adding the thing that counts.
+func (s *Service) CheckLimit(ctx context.Context, tx pgx.Tx, businessID, key string, count func() (int, error)) error {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM businesses WHERE id = $1 FOR UPDATE`, businessID); err != nil {
+		return err
+	}
+	st, err := s.Settings(ctx, tx, businessID)
+	if err != nil {
+		return err
+	}
+	max := s.reg.Limit(st.Plan, key)
+	if max == nil {
+		return nil
+	}
+	n, err := count()
+	if err != nil {
+		return err
+	}
+	if n >= *max {
+		return &apperr.PlanLimit{Limit: key, Max: *max}
+	}
+	return nil
+}
+
+// SetPlan changes a business's plan (platform operators; a billing integration calls this too). Downgrading never
+// deletes anything: what's over the new limits keeps working, but nothing more can be added until usage is under.
 func (s *Service) SetPlan(ctx context.Context, userID, id, plan string) (Business, error) {
 	if err := authz.Require(ctx, s.authz, userID, authz.CanManagePlans, authz.PlatformObject); err != nil {
 		return Business{}, err
@@ -273,16 +381,8 @@ func (s *Service) Search(ctx context.Context, userID, q string, limit, offset in
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	out := []Business{}
-	for rows.Next() {
-		b, err := scanBusiness(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, b)
-	}
-	return out, total, rows.Err()
+	out, err := s.collect(ctx, rows, false)
+	return out, total, err
 }
 
 // Mine lists the businesses the user belongs to or works in (store staff get them without a role).
@@ -295,12 +395,20 @@ func (s *Service) Mine(ctx context.Context, userID string) ([]Business, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return s.collect(ctx, rows, true)
+}
+
+func (s *Service) collect(ctx context.Context, rows pgx.Rows, withRole bool) ([]Business, error) {
 	out := []Business{}
 	for rows.Next() {
 		var role *string
-		b, err := scanBusiness(rows, &role)
+		var extra []any
+		if withRole {
+			extra = append(extra, &role)
+		}
+		b, err := scanBusiness(rows, extra...)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		if role != nil {
@@ -308,5 +416,14 @@ func (s *Service) Mine(ctx context.Context, userID string) ([]Business, error) {
 		}
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := s.fill(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

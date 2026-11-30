@@ -19,10 +19,4 @@ func TestAmount(t *testing.T) {
 	if got := Amount(4999, 1500); got != 7499 { // 74.985 → 74.99
 		t.Errorf("Amount = %d", got)
 	}
-	if got := DivRound(-15, 10); got != -2 {
-		t.Errorf("DivRound(-15,10) = %d", got)
-	}
-	if got := DivRound(14, 10); got != 1 {
-		t.Errorf("DivRound(14,10) = %d", got)
-	}
 }

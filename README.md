@@ -1,26 +1,35 @@
 # POS
 
-Point of sale for supermarkets, hypermarkets and small grocery stores. It is a hosted service with native apps:
+A hosted business platform with native apps. It has a small **core** (sign-in, businesses, locations, staff, plans,
+permissions) and **modules** for each kind of business, which a business turns on:
+
+* **retail**: point of sale for supermarkets, hypermarkets, groceries and shops.
+* **hotel**: hotel ERP: rooms and rates, reservations, check-in/out, guest bills, housekeeping, night audit.
+
+More modules (a clothing store, for example) plug in the same way: see [`docs/modules.md`](docs/modules.md) and
+[ADR 0001](docs/decisions/0001-modular-platform.md).
 
 | Part | Tech | Where |
 |---|---|---|
 | API (hosted) | Go 1.27, Gin, Postgres (pgx + goose) | [`api/`](api) |
 | Sign-in | **Ory Kratos** (identities, sign-up, verification) + **Ory Hydra** (OAuth 2.0 / OIDC for the apps) | [`deploy/ory/`](deploy/ory) |
-| Permissions | **OpenFGA** (relationship-based access control) | [`api/internal/authz/model.fga`](api/internal/authz/model.fga) |
+| Permissions | **OpenFGA** (relationship-based access control) | core [`core.fga`](api/internal/authz/core.fga) + one file per module ([`api/fga.mod`](api/fga.mod)) |
 | Desktop: Windows, macOS, Linux (+ the same UI as a web app) | Electron + React + Vite | [`apps/desktop/`](apps/desktop) |
 | Mobile: Android, iOS | Expo (React Native) | [`apps/mobile/`](apps/mobile) |
 | Shared typed API client | TypeScript | [`packages/api-client/`](packages/api-client) |
 
 ## Plans
 
-| | Free | Pro |
-|---|---|---|
-| Stores | 1 | unlimited |
-| Active products | 100 at a time (inactive and deleted ones don't count) | unlimited |
+| Limit key | Declared by | Free | Pro |
+|---|---|---|---|
+| `stores` (locations) | core | 1 | unlimited |
+| `retail.active_products` | retail | 100 at a time (inactive and deleted ones don't count) | unlimited |
+| `hotel.rooms` | hotel | 10 (placeholder) | unlimited |
 
-Limits are enforced by the API ([`api/internal/plans`](api/internal/plans/plans.go)). The check runs in the same transaction
-as the change and locks the business row, so concurrent requests can't go over the limit. Going over answers
-`402 {"error":"plan_limit","limit":"stores"|"active_products","max":N}`, and the apps show an "Upgrade to Pro" notice.
+Each limit is declared next to what it limits (`module.CoreLimits`, each module's `Info().Limits`), and
+`business.CheckLimit` enforces it in the same transaction as the change, holding a lock on the business row so
+concurrent requests can't go over. Going over answers `402 {"error":"plan_limit","limit":"<key>","max":N}`, and
+the apps show an "Upgrade to Pro" notice.
 For now, platform admins change plans (`PUT /platform/businesses/:id/plan`). A payment provider can call the same
 `business.Service.SetPlan`. Downgrading never deletes data: extra stores keep working, but nothing new can be added
 until usage is back under the free limits.
@@ -42,10 +51,15 @@ until usage is back under the free limits.
   start. They are first-party (`skip_consent`), so there is no consent screen. Refresh tokens come from `offline_access`.
 * **Users.** The token subject is the Kratos identity ID, which is also the OpenFGA user `user:<id>`. Only verified
   emails are trusted: staff are added by verified email, and `PLATFORM_ADMIN_EMAILS` only applies once the email is verified.
-* **Permissions** ([model](api/internal/authz/model.fga), [tests](api/internal/authz/model.fga.yaml)):
-  * `platform`: admin, support
-  * `business`: owner, admin. They manage the catalog, stores and staff. Only the owner handles billing.
-  * `store`: manager, cashier. Managers handle stock, prices, refunds, reports and cashiers. Cashiers sell and see sales.
+* **Permissions**: one OpenFGA model built from modules ([`api/fga.mod`](api/fga.mod)).
+  * [core](api/internal/authz/core.fga):
+    * `platform`: admin, support
+    * `business`: owner, admin. Only the owner handles billing.
+    * `store`: manager, plus `member`, which any role at the location grants.
+  * [retail](api/internal/modules/retail/retail.fga): cashier, `can_sell`, `can_refund`…
+  * [hotel](api/internal/modules/hotel/hotel.fga): receptionist, housekeeper, `can_front_desk`, `can_housekeep`…
+
+  A person can hold several roles at one location, for example receptionist and the gift shop's cashier.
 
   Role changes are written to `fga_outbox` in the same Postgres transaction as the membership rows. They are applied
   to OpenFGA right after the commit, and retried in the background if that fails.
@@ -84,6 +98,6 @@ See [`api/CLAUDE.md`](api/CLAUDE.md) for the API layout and endpoints. The app R
 ## Production notes
 
 * Set `APP_ENV=production` with fixed `OPENFGA_STORE_ID`/`OPENFGA_MODEL_ID` and `HYDRA_*_CLIENT_ID`. The API refuses
-  to start without them. Upload model changes with the `fga` CLI, after `fga model test --tests api/internal/authz/model.fga.yaml`.
+  to start without them. Upload model changes with the `fga` CLI, after the model tests pass (`go test ./internal/modules`, or `fga model test` with `api/fga.mod`).
 * Replace every dev secret in `deploy/ory/*` (`SECRETS_*` env vars) and serve Kratos, Hydra and the UI over HTTPS on your domain.
 * Hydra's admin API (`:4445`) and Kratos' admin API (`:4434`) must never be public. Only the API talks to them.

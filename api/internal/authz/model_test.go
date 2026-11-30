@@ -1,54 +1,39 @@
 package authz
 
 import (
-	"context"
-	"os"
+	"encoding/json"
+	"strings"
 	"testing"
 
+	fgaSdk "github.com/openfga/go-sdk"
 	"github.com/openfga/language/pkg/go/transformer"
-	"gopkg.in/yaml.v3"
 )
 
-// The embedded model must parse, and Memory (used in tests) must agree with every assertion in model.fga.yaml,
-// the same file `fga model test` runs against the real OpenFGA.
-func TestModelAndMemoryAgree(t *testing.T) {
-	if _, err := transformer.TransformDSLToJSON(modelDSL); err != nil {
-		t.Fatalf("model.fga: %v", err)
-	}
-	raw, err := os.ReadFile("model.fga.yaml")
+// What Open sends to OpenFGA must carry every rewrite: decode it the way the SDK does and turn it back into DSL.
+func TestModelJSONKeepsRewrites(t *testing.T) {
+	m, err := BuildModel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var spec struct {
-		Tuples []struct{ User, Relation, Object string }
-		Tests  []struct {
-			Name  string
-			Check []struct {
-				User, Object string
-				Assertions   map[string]bool
-			}
-		}
-	}
-	if err := yaml.Unmarshal(raw, &spec); err != nil {
+	raw, err := modelJSON(m)
+	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewMemory()
-	for _, tu := range spec.Tuples {
-		_ = m.Apply(context.Background(), []Tuple{{tu.User, tu.Relation, tu.Object}}, nil)
+	var req fgaSdk.WriteAuthorizationModelRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatal(err)
 	}
-	n := 0
-	for _, tc := range spec.Tests {
-		for _, c := range tc.Check {
-			for rel, want := range c.Assertions {
-				got, _ := m.Check(context.Background(), c.User, rel, c.Object)
-				if got != want {
-					t.Errorf("%s: %s %s %s = %v, want %v", tc.Name, c.User, rel, c.Object, got, want)
-				}
-				n++
-			}
+	if req.SchemaVersion != "1.2" || len(req.TypeDefinitions) < 4 {
+		t.Fatalf("schema %q, %d types", req.SchemaVersion, len(req.TypeDefinitions))
+	}
+	sdkJSON, _ := json.Marshal(req)
+	dsl, err := transformer.TransformJSONStringToDSL(string(sdkJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"define can_manage_billing: owner or admin from platform", "define can_view: member or manager or can_view from business"} {
+		if !strings.Contains(*dsl, want) {
+			t.Errorf("model sent to OpenFGA lost %q:\n%s", want, *dsl)
 		}
-	}
-	if n < 30 {
-		t.Fatalf("only %d assertions ran", n)
 	}
 }

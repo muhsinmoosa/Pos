@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
-	"github.com/muhsinmoosa/pos/api/internal/authz"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/perm"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
 )
 
@@ -33,7 +33,7 @@ type DailyReport struct {
 // Daily sums a store's day (in the store's time zone): sales that happened that day, refunds made that day, money
 // taken by payment method (cash net of change, minus refunds paid out that way).
 func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (DailyReport, error) {
-	if err := s.biz.RequireStore(ctx, userID, authz.CanViewReports, storeID); err != nil {
+	if err := s.biz.RequireStore(ctx, userID, perm.CanViewReports, storeID); err != nil {
 		return DailyReport{}, err
 	}
 	tz, err := s.storeTZ(ctx, storeID)
@@ -52,18 +52,18 @@ func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (Dail
 	r := DailyReport{Date: day.Format("2006-01-02"), ByMethod: map[string]int64{"cash": 0, "card": 0, "upi": 0, "other": 0},
 		TopProducts: []TopProduct{}}
 	if err := s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(subtotal), 0), COALESCE(sum(discount), 0), COALESCE(sum(tax), 0),
-		COALESCE(sum(total), 0) FROM sales WHERE store_id = $1 AND occurred_at >= $2 AND occurred_at < $3`, storeID, from, to).
+		COALESCE(sum(total), 0) FROM retail_sales WHERE store_id = $1 AND occurred_at >= $2 AND occurred_at < $3`, storeID, from, to).
 		Scan(&r.SalesCount, &r.Subtotal, &r.Discount, &r.Tax, &r.Total); err != nil {
 		return r, err
 	}
 	var items int64
-	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(l.quantity_milli), 0) FROM sale_lines l JOIN sales s ON s.id = l.sale_id
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(l.quantity_milli), 0) FROM retail_sale_lines l JOIN retail_sales s ON s.id = l.sale_id
 		WHERE s.store_id = $1 AND s.occurred_at >= $2 AND s.occurred_at < $3`, storeID, from, to).Scan(&items); err != nil {
 		return r, err
 	}
 	r.ItemsSold = qty.FromMilli(items)
 
-	rows, err := s.pool.Query(ctx, `SELECT p.method, sum(p.amount) FROM sale_payments p JOIN sales s ON s.id = p.sale_id
+	rows, err := s.pool.Query(ctx, `SELECT p.method, sum(p.amount) FROM retail_sale_payments p JOIN retail_sales s ON s.id = p.sale_id
 		WHERE s.store_id = $1 AND s.occurred_at >= $2 AND s.occurred_at < $3 GROUP BY p.method`, storeID, from, to)
 	if err != nil {
 		return r, err
@@ -79,13 +79,13 @@ func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (Dail
 	}
 	rows.Close()
 	var change int64
-	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(change), 0) FROM sales WHERE store_id = $1 AND occurred_at >= $2 AND occurred_at < $3`,
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(change), 0) FROM retail_sales WHERE store_id = $1 AND occurred_at >= $2 AND occurred_at < $3`,
 		storeID, from, to).Scan(&change); err != nil {
 		return r, err
 	}
 	r.ByMethod["cash"] -= change
 
-	rows, err = s.pool.Query(ctx, `SELECT r.method, sum(r.amount) FROM refunds r JOIN sales s ON s.id = r.sale_id
+	rows, err = s.pool.Query(ctx, `SELECT r.method, sum(r.amount) FROM retail_refunds r JOIN retail_sales s ON s.id = r.sale_id
 		WHERE s.store_id = $1 AND r.created_at >= $2 AND r.created_at < $3 GROUP BY r.method`, storeID, from, to)
 	if err != nil {
 		return r, err
@@ -104,7 +104,7 @@ func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (Dail
 	r.Net = r.Total - r.Refunds
 
 	rows, err = s.pool.Query(ctx, `SELECT l.product_id, max(l.name), sum(l.quantity_milli), sum(l.total)
-		FROM sale_lines l JOIN sales s ON s.id = l.sale_id
+		FROM retail_sale_lines l JOIN retail_sales s ON s.id = l.sale_id
 		WHERE s.store_id = $1 AND s.occurred_at >= $2 AND s.occurred_at < $3
 		GROUP BY l.product_id ORDER BY sum(l.total) DESC LIMIT 10`, storeID, from, to)
 	if err != nil {
