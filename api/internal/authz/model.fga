@@ -1,0 +1,48 @@
+model
+  schema 1.1
+
+# Users are Kratos identity IDs (= Hydra token subjects): user:<uuid>
+type user
+
+# The operators of the hosted service. Single object: platform:pos
+#   admin   — everything, including changing a business's plan
+#   support — read businesses and stores to help customers
+type platform
+  relations
+    define admin: [user]
+    define support: [user]
+    define can_manage_plans: admin
+    define can_view_businesses: admin or support
+
+# A business (tenant) owns the catalog and its stores.
+#   owner — created it; billing and everything else
+#   admin — runs the business day to day (catalog, stores, staff), not billing
+type business
+  relations
+    define platform: [platform]
+    define owner: [user]
+    define admin: [user]
+
+    define can_manage_billing: owner or admin from platform
+    define can_manage_business: owner or admin
+    define can_manage_staff: owner or admin
+    define can_manage_stores: owner or admin
+    define can_manage_catalog: owner or admin
+    define can_view: owner or admin or support from platform or admin from platform
+
+# A store (branch / till location) of a business.
+#   manager — stock, prices, refunds, reports, cashiers of this store
+#   cashier — sells at the till and sees sales
+type store
+  relations
+    define business: [business]
+    define manager: [user]
+    define cashier: [user]
+
+    define can_manage_store: can_manage_stores from business
+    define can_manage_staff: manager or can_manage_staff from business
+    define can_manage_inventory: manager or can_manage_catalog from business
+    define can_refund: manager or owner from business or admin from business
+    define can_view_reports: manager or owner from business or admin from business or can_view from business
+    define can_sell: cashier or manager or owner from business or admin from business
+    define can_view: can_sell or can_view_reports

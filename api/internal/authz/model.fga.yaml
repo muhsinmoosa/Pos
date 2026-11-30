@@ -1,0 +1,54 @@
+# Run with the OpenFGA CLI: fga model test --tests internal/authz/model.fga.yaml
+name: pos authorization model
+model_file: ./model.fga
+tuples:
+  - { user: user:op, relation: admin, object: platform:pos }
+  - { user: user:help, relation: support, object: platform:pos }
+  - { user: platform:pos, relation: platform, object: business:acme }
+  - { user: user:anne, relation: owner, object: business:acme }
+  - { user: user:adam, relation: admin, object: business:acme }
+  - { user: business:acme, relation: business, object: store:main }
+  - { user: business:acme, relation: business, object: store:north }
+  - { user: user:mia, relation: manager, object: store:main }
+  - { user: user:carl, relation: cashier, object: store:main }
+tests:
+  - name: business roles
+    check:
+      - user: user:anne
+        object: business:acme
+        assertions: { can_manage_billing: true, can_manage_catalog: true, can_manage_staff: true, can_view: true }
+      - user: user:adam
+        object: business:acme
+        assertions: { can_manage_billing: false, can_manage_catalog: true, can_manage_stores: true }
+      - user: user:mia
+        object: business:acme
+        assertions: { can_manage_catalog: false, can_view: false }
+      - user: user:op
+        object: business:acme
+        assertions: { can_manage_billing: true, can_view: true, can_manage_catalog: false }
+      - user: user:help
+        object: business:acme
+        assertions: { can_view: true, can_manage_billing: false }
+  - name: store roles
+    check:
+      - user: user:carl
+        object: store:main
+        assertions: { can_sell: true, can_refund: false, can_view_reports: false, can_manage_inventory: false }
+      - user: user:carl
+        object: store:north
+        assertions: { can_sell: false, can_view: false }
+      - user: user:mia
+        object: store:main
+        assertions: { can_sell: true, can_refund: true, can_view_reports: true, can_manage_inventory: true, can_manage_staff: true, can_manage_store: false }
+      - user: user:mia
+        object: store:north
+        assertions: { can_sell: false }
+      - user: user:anne
+        object: store:north
+        assertions: { can_sell: true, can_refund: true, can_manage_store: true, can_manage_staff: true }
+      - user: user:adam
+        object: store:main
+        assertions: { can_manage_inventory: true, can_refund: true }
+      - user: user:help
+        object: store:main
+        assertions: { can_view_reports: true, can_view: true, can_sell: false }

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+out/
+release/
+.expo/
+*.log
+.env
+.env.*.local
+.DS_Store
+api/bin/

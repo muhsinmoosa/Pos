@@ -1,0 +1,111 @@
+# @pos/desktop — POS desktop & web app
+
+Electron + Vite + React 18 + TypeScript. The same renderer runs inside Electron (Windows, macOS, Linux)
+and as a plain web app hosted with the API server. The API contract is `@pos/api-client` (`packages/api-client`).
+
+## Run in development
+
+```bash
+# from the repo root, once
+npm install
+
+# Electron app (Vite dev server on http://localhost:5173 + Electron pointed at it)
+npm run dev -w @pos/desktop          # or: npm run desktop:dev
+
+# Web app only, in a browser
+npm run dev:web -w @pos/desktop      # http://localhost:5173
+```
+
+The API must be running (default `http://localhost:8080`) and expose `GET /public/auth-config`.
+
+## Build
+
+```bash
+npm run typecheck -w @pos/desktop    # renderer + main/preload type checks
+npm run build -w @pos/desktop        # renderer → dist/renderer, main/preload → dist/electron
+npm run build:web -w @pos/desktop    # web build → dist/web (static files; host with the server)
+npm run start -w @pos/desktop        # run the built Electron app
+```
+
+The web build is static (`index.html` + `assets/`), uses relative asset paths and a `HashRouter`, so it can be
+served from any path. The server must serve `index.html` for the OAuth callback path (`/callback`) as well.
+
+## Package installers
+
+Uses electron-builder (`electron-builder.yml`); output goes to `release/`. Build each OS on that OS
+(or in CI on the matching runner):
+
+```bash
+npm run package:win   -w @pos/desktop   # NSIS installer (.exe)
+npm run package:mac   -w @pos/desktop   # .dmg (x64 + arm64); sign/notarize via CSC_LINK / APPLE_ID env vars
+npm run package:linux -w @pos/desktop   # AppImage + .deb
+```
+
+Put app icons in `build/` (`icon.ico`, `icon.icns`, `icon.png` 512×512) before shipping.
+
+## Environment variables
+
+| Variable | Where | Default | Purpose |
+| --- | --- | --- | --- |
+| `VITE_API_URL` | build time (renderer) | `http://localhost:8080` | API base URL. Set it when building: `VITE_API_URL=https://api.example.com npm run build`. |
+| `VITE_DEV_SERVER_URL` | Electron main (set by `npm run dev`) | – | Load the renderer from the Vite dev server instead of `dist/renderer`. |
+
+Put build-time values in `.env.production` / `.env.web` (`--mode web` for `build:web`) if you prefer files.
+
+## Sign-in (OAuth 2.0 / OIDC via Ory Hydra + Kratos)
+
+Settings come from `GET {API}/public/auth-config`. Both clients are **public** clients using
+Authorization Code + PKCE (S256) with scopes `openid offline_access pos`.
+
+**Desktop (`clients.desktop`)** — RFC 8252 loopback flow, all in the Electron main process:
+
+1. Main starts a one-shot HTTP server on `127.0.0.1:53682`, opens the system browser at the authorization URL.
+2. Hydra redirects to `http://127.0.0.1:53682/callback?code=…&state=…`; main checks `state` and exchanges the code
+   at the token endpoint (no client secret).
+3. The refresh token is encrypted with Electron `safeStorage` (OS keychain) into `session.bin` in the app's
+   userData folder and never sent to the renderer; the renderer only gets short-lived access tokens.
+   On Linux without a secret service the session is kept in memory only (sign in again after restart).
+4. Sign-out revokes the refresh token and opens Hydra's end-session URL so the next cashier must log in.
+
+Register in Hydra for the desktop client:
+
+- `redirect_uris`: `http://127.0.0.1:53682/callback`
+- `post_logout_redirect_uris`: `http://127.0.0.1:53682/logout`
+- `token_endpoint_auth_method: none`, grant types `authorization_code refresh_token`, response type `code`,
+  scope `openid offline_access pos`
+
+Port 53682 must be free on the till; the app is single-instance so two windows never compete for it.
+
+**Web (`clients.web`)** — browser redirect flow. Tokens are kept in `sessionStorage` (per tab).
+Register `redirect_uris: http://localhost:5173/callback` (plus the production URL, e.g. `https://pos.example.com/callback`)
+and `post_logout_redirect_uris: http://localhost:5173/`. Hydra must allow CORS from the web origin for the token
+and revocation endpoints (`serve.public.cors`).
+
+Both implementations sit behind `src/auth` (`AuthProvider` interface: `init`, `signIn`, `refresh`, `signOut`).
+
+## Offline behaviour
+
+- The store catalog is cached in IndexedDB and refreshed every minute with `updatedSince` (full reload every 30 min).
+- If a sale can't reach the server (network error, 5xx, 401), the `SaleInput` — whose `id` is a client UUID and is
+  idempotent on the server — goes to a persistent outbox (localStorage) and is retried every 20 s and when the
+  machine comes back online. The top bar shows “N sales pending sync”. 4xx rejections are not retried; they are
+  shown as failed for a manager to review.
+- After a restart with no network, a till that was signed in opens with the cached account and catalog.
+
+## Keyboard (Register)
+
+`F2` focus search · `Enter` add scanned/selected item · `qty*code` (e.g. `1.25*2000011`) add a quantity ·
+`↑/↓` select line · `+/−` change quantity · `Del` remove line · `F9` pay · `Esc` clear search, then cart ·
+in Pay: `Alt+1..4` method, `Enter` complete.
+
+## Layout
+
+```
+electron/   main.ts (window, IPC), preload.ts (window.pos bridge), oauth.ts, loopback.ts, pkce.ts,
+            tokenStore.ts (safeStorage), print.ts (hidden-window printing), bridge.d.ts (bridge types)
+scripts/    dev.mjs (Vite + Electron dev runner), build-electron.mjs (esbuild for main/preload)
+src/auth/   AuthProvider interface, Electron + web implementations, React context
+src/offline catalog cache (IndexedDB), sales outbox
+src/lib/    api client, session/roles, formatting, receipts
+src/pages/  Register, Pay, Products, Inventory, Sales, Reports, Settings, Onboarding, SignIn
+```

@@ -1,0 +1,41 @@
+{
+  "name": "@pos/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "POS desktop app (Electron) and web app for supermarkets and grocery stores.",
+  "author": "POS",
+  "main": "dist/electron/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "build": "npm run build:renderer && npm run build:electron",
+    "build:renderer": "vite build --outDir dist/renderer",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build:web": "vite build --mode web --outDir dist/web",
+    "preview:web": "vite preview --outDir dist/web",
+    "start": "electron .",
+    "package": "npm run build && electron-builder --config electron-builder.yml",
+    "package:win": "npm run build && electron-builder --config electron-builder.yml --win",
+    "package:mac": "npm run build && electron-builder --config electron-builder.yml --mac",
+    "package:linux": "npm run build && electron-builder --config electron-builder.yml --linux"
+  },
+  "dependencies": {
+    "@pos/api-client": "*",
+    "@tanstack/react-query": "^5.62.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

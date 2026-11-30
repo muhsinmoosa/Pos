@@ -1,0 +1,117 @@
+# Local development stack: Postgres, Ory Kratos (+ self-service UI), Ory Hydra, OpenFGA, Mailpit and the API.
+#   docker compose -f deploy/docker-compose.yml up -d --build
+# Ports on localhost:
+#   8080 API · 4433/4434 Kratos public/admin · 4444/4445 Hydra public/admin · 4455 sign-in UI
+#   8081 OpenFGA HTTP · 3001 OpenFGA playground · 8025 Mailpit (emails, verification codes) · 5432 Postgres
+name: pos
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: pos
+      POSTGRES_PASSWORD: pos_dev_password
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pos -d openfga"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    ports: ["8025:8025", "1025:1025"]
+
+  kratos-migrate:
+    image: oryd/kratos:v1.3.1
+    environment:
+      DSN: postgres://pos:pos_dev_password@postgres:5432/kratos?sslmode=disable
+    volumes: ["./ory/kratos:/etc/config/kratos:ro"]
+    command: migrate sql -e --yes
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  kratos:
+    image: oryd/kratos:v1.3.1
+    environment:
+      DSN: postgres://pos:pos_dev_password@postgres:5432/kratos?sslmode=disable
+    volumes: ["./ory/kratos:/etc/config/kratos:ro"]
+    command: serve -c /etc/config/kratos/kratos.yml --dev --watch-courier
+    ports: ["4433:4433", "4434:4434"]
+    depends_on:
+      kratos-migrate: { condition: service_completed_successfully }
+
+  kratos-ui:
+    image: oryd/kratos-selfservice-ui-node:v1.3.0
+    environment:
+      PORT: "4455"
+      KRATOS_PUBLIC_URL: http://kratos:4433/
+      KRATOS_BROWSER_URL: http://localhost:4433/
+      KRATOS_ADMIN_URL: http://kratos:4434/
+      HYDRA_ADMIN_URL: http://hydra:4445/
+      COOKIE_SECRET: dev-ui-cookie-secret-change-me
+      CSRF_COOKIE_NAME: pos_csrf
+      CSRF_COOKIE_SECRET: dev-ui-csrf-secret-change-me
+      DANGEROUSLY_DISABLE_SECURE_CSRF_COOKIES: "true"
+    ports: ["4455:4455"]
+    depends_on: [kratos, hydra]
+
+  hydra-migrate:
+    image: oryd/hydra:v2.3.0
+    environment:
+      DSN: postgres://pos:pos_dev_password@postgres:5432/hydra?sslmode=disable
+    command: migrate sql up -e --yes
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  hydra:
+    image: oryd/hydra:v2.3.0
+    environment:
+      DSN: postgres://pos:pos_dev_password@postgres:5432/hydra?sslmode=disable
+    volumes: ["./ory/hydra:/etc/config/hydra:ro"]
+    command: serve all -c /etc/config/hydra/hydra.yml --dev
+    ports: ["4444:4444", "4445:4445"]
+    depends_on:
+      hydra-migrate: { condition: service_completed_successfully }
+
+  openfga-migrate:
+    image: openfga/openfga:v1.8.9
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://pos:pos_dev_password@postgres:5432/openfga?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  openfga:
+    image: openfga/openfga:v1.8.9
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://pos:pos_dev_password@postgres:5432/openfga?sslmode=disable
+      OPENFGA_PLAYGROUND_PORT: "3000"
+    ports: ["8081:8080", "3001:3000"]
+    depends_on:
+      openfga-migrate: { condition: service_completed_successfully }
+
+  api:
+    build: ../api
+    environment:
+      HTTP_ADDR: ":8080"
+      POSTGRES_URL: postgres://pos:pos_dev_password@postgres:5432/pos?sslmode=disable
+      KRATOS_PUBLIC_URL: http://kratos:4433
+      KRATOS_ADMIN_URL: http://kratos:4434
+      HYDRA_PUBLIC_URL: http://localhost:4444   # issuer as the apps see it
+      HYDRA_ADMIN_URL: http://hydra:4445
+      OPENFGA_API_URL: http://openfga:8080
+      PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
+      APP_ENV: development
+    ports: ["8080:8080"]
+    depends_on: [kratos, hydra, openfga]
+    restart: on-failure
+
+volumes:
+  pgdata:

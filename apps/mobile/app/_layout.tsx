@@ -1,0 +1,54 @@
+import { useEffect } from "react";
+import { Stack } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SessionProvider, useSession } from "../src/session";
+import { startOutboxWorker } from "../src/outbox";
+import { Loading } from "../src/ui";
+import { colors } from "../src/theme";
+
+function RootStack() {
+  const { status, me, store } = useSession();
+  useEffect(() => {
+    if (status === "ready") startOutboxWorker();
+  }, [status]);
+  if (status === "loading") return <Loading />;
+
+  const ready = status === "ready" && !!me;
+  const hasStores = !!me && me.stores.length > 0;
+  return (
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: colors.card },
+        headerTintColor: colors.text,
+        contentStyle: { backgroundColor: colors.bg },
+      }}
+    >
+      <Stack.Protected guard={!ready}>
+        <Stack.Screen name="sign-in" options={{ headerShown: false }} />
+      </Stack.Protected>
+      <Stack.Protected guard={ready && !hasStores}>
+        <Stack.Screen name="onboarding" options={{ title: "Set up your shop" }} />
+      </Stack.Protected>
+      <Stack.Protected guard={ready && hasStores && !!store}>
+        <Stack.Screen name="(main)" options={{ headerShown: false }} />
+        <Stack.Screen name="receipt" options={{ title: "Receipt", presentation: "modal" }} />
+      </Stack.Protected>
+      <Stack.Protected guard={ready && hasStores}>
+        <Stack.Screen name="stores" options={{ title: "Choose store" }} />
+        <Stack.Screen name="plans" options={{ title: "Plans", presentation: "modal" }} />
+      </Stack.Protected>
+    </Stack>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="dark" />
+      <SessionProvider>
+        <RootStack />
+      </SessionProvider>
+    </SafeAreaProvider>
+  );
+}

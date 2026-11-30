@@ -1,0 +1,46 @@
+# Ory Hydra: OAuth 2.0 / OpenID Connect for the apps (Electron desktop, Expo mobile, web). Local development settings.
+# Login and consent screens are the Kratos self-service UI. Our app clients are marked skip_consent (first-party):
+# the UI's consent route accepts them without showing a screen.
+# The API creates/updates the public PKCE clients on start (dev) — see api/internal/auth/hydra_clients.go.
+serve:
+  cookies:
+    same_site_mode: Lax
+  public:
+    cors:
+      enabled: true
+      allowed_origins: [http://localhost:5173]
+      allowed_methods: [GET, POST]
+      allowed_headers: [Authorization, Content-Type]
+
+urls:
+  self:
+    issuer: http://localhost:4444
+  login: http://localhost:4455/login
+  consent: http://localhost:4455/consent
+  logout: http://localhost:4455/logout
+  error: http://localhost:4455/error
+
+# Development secret only. Production: SECRETS_SYSTEM (32+ chars).
+secrets:
+  system: [dev-hydra-system-secret-change-me]
+
+oidc:
+  subject_identifiers:
+    supported_types: [public]
+
+strategies:
+  access_token: opaque   # the API checks tokens by introspection (revocation takes effect at once)
+
+oauth2:
+  pkce:
+    enforced_for_public_clients: true
+
+ttl:
+  access_token: 1h
+  refresh_token: 720h
+  id_token: 1h
+  auth_code: 10m
+
+log:
+  level: info
+  leak_sensitive_values: false

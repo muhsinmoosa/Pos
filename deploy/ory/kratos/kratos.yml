@@ -1,0 +1,94 @@
+# Ory Kratos: identities, sign-up/sign-in, verification, recovery. Local development settings.
+# Kratos is also Hydra's login provider (oauth2_provider): the apps sign in through Hydra (OAuth 2.0 + PKCE) and
+# land on these Kratos screens.
+version: v1.3.1
+
+serve:
+  public:
+    base_url: http://localhost:4433/
+    cors:
+      enabled: true
+      allowed_origins: [http://localhost:4455, http://localhost:5173]
+      allowed_methods: [GET, POST, PUT, PATCH, DELETE]
+      allowed_headers: [Authorization, Content-Type, X-Session-Token, Cookie]
+      exposed_headers: [Content-Type, Set-Cookie]
+      allow_credentials: true
+  admin:
+    base_url: http://kratos:4434/
+
+selfservice:
+  default_browser_return_url: http://localhost:4455/
+  allowed_return_urls:
+    - http://localhost:4455
+    - http://localhost:5173
+    - http://127.0.0.1:53682
+    - posapp://callback
+  methods:
+    password:
+      enabled: true
+    code:
+      enabled: true
+    link:
+      enabled: false
+  flows:
+    error:
+      ui_url: http://localhost:4455/error
+    settings:
+      ui_url: http://localhost:4455/settings
+      privileged_session_max_age: 15m
+    recovery:
+      enabled: true
+      ui_url: http://localhost:4455/recovery
+      use: code
+    verification:
+      enabled: true
+      ui_url: http://localhost:4455/verification
+      use: code
+      after:
+        default_browser_return_url: http://localhost:4455/
+    logout:
+      after:
+        default_browser_return_url: http://localhost:4455/login
+    login:
+      ui_url: http://localhost:4455/login
+      lifespan: 10m
+    registration:
+      ui_url: http://localhost:4455/registration
+      lifespan: 10m
+      after:
+        password:
+          hooks:
+            - hook: session
+            - hook: show_verification_ui
+
+oauth2_provider:
+  url: http://hydra:4445
+
+log:
+  level: info
+  format: text
+  leak_sensitive_values: false
+
+# Development secrets only. Production: set SECRETS_COOKIE, SECRETS_CIPHER (32 chars) and SECRETS_DEFAULT.
+secrets:
+  cookie: [dev-cookie-secret-change-me-0001]
+  cipher: [dev-cipher-secret-32-characters!]
+ciphers:
+  algorithm: xchacha20-poly1305
+
+hashers:
+  algorithm: bcrypt
+  bcrypt:
+    cost: 8
+
+identity:
+  default_schema_id: default
+  schemas:
+    - id: default
+      url: file:///etc/config/kratos/identity.schema.json
+
+courier:
+  smtp:
+    connection_uri: smtp://mailpit:1025/?disable_starttls=true
+    from_address: no-reply@pos.local
+    from_name: POS

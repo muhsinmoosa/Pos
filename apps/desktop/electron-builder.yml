@@ -1,0 +1,37 @@
+appId: com.pos.desktop
+productName: POS
+copyright: Copyright © POS
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/electron/**
+  - dist/renderer/**
+  - package.json
+asar: true
+# Runtime deps are bundled into dist/ by Vite/esbuild, so nothing from node_modules is needed.
+includeSubNodeModules: false
+extraMetadata:
+  main: dist/electron/main.js
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: ${productName}-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+mac:
+  category: public.app-category.business
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+  hardenedRuntime: true
+linux:
+  category: Office
+  maintainer: POS <support@example.com>
+  target:
+    - AppImage
+    - deb

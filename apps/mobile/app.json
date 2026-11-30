@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "POS",
+    "slug": "pos",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "version": "0.1.0",
+    "orientation": "default",
+    "scheme": "posapp",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "com.pos.app",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "The camera is used to scan product barcodes at the till and when adding products."
+      }
+    },
+    "android": {
+      "package": "com.pos.app",
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "expo-secure-store",
+      "expo-sharing",
+      "expo-status-bar",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "The camera is used to scan product barcodes at the till and when adding products.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "pos",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "desktop:dev": "npm run dev -w @pos/desktop"
+  }
+}
