@@ -9,7 +9,7 @@ export function SignInPage() {
       <div className="signin-card">
         <div className="brand-mark">POS</div>
         <h1>Point of Sale</h1>
-        <p className="muted">For supermarkets, hypermarkets and neighbourhood grocery stores.</p>
+        <p className="muted">For restaurants, supermarkets, groceries and shops.</p>
         <button className="primary xl" onClick={() => void signIn()} disabled={busy} autoFocus>
           {busy ? (isElectron ? "Continue in your browser…" : "Redirecting…") : "Sign in"}
         </button>

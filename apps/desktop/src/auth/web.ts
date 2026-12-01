@@ -138,16 +138,23 @@ export function webAuth(): AuthProvider {
     }
   }
 
+  // React StrictMode runs start-up twice in development. The first run uses up the code and clears the URL, so
+  // a second run would find no session yet and sign the user out. Both runs share one promise instead.
+  let initializing: Promise<AuthSession | null> | null = null;
+
   return {
     kind: "web",
-    async init() {
-      if (isCallback() && (location.search.includes("code=") || location.search.includes("error="))) {
-        return finishRedirect();
-      }
-      const s = read<Stored>(SESSION_KEY);
-      if (!s) return null;
-      if (s.expiresAt > Date.now() + 30_000) return toSession(s);
-      return this.refresh();
+    init() {
+      initializing ??= (async () => {
+        if (isCallback() && (location.search.includes("code=") || location.search.includes("error="))) {
+          return finishRedirect();
+        }
+        const s = read<Stored>(SESSION_KEY);
+        if (!s) return null;
+        if (s.expiresAt > Date.now() + 30_000) return toSession(s);
+        return this.refresh();
+      })().finally(() => (initializing = null));
+      return initializing;
     },
     async signIn(c: AuthConfig) {
       const verifier = randomString(48);
