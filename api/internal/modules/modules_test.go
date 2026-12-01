@@ -15,7 +15,7 @@ import (
 // Every module's model tests (and the core's) pass against the combined model, evaluated by authz.Memory — the
 // same files `fga model test` runs against a real OpenFGA (see fga.mod).
 func TestModelTests(t *testing.T) {
-	mods := Available()
+	mods := Available(Settings{})
 	files, err := Model(mods)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestModelTests(t *testing.T) {
 
 // Each module's store roles must exist as relations on store in its FGA file.
 func TestRolesAreRelations(t *testing.T) {
-	mods := Available()
+	mods := Available(Settings{})
 	files, _ := Model(mods)
 	model, err := authz.BuildModel(files...)
 	if err != nil {
@@ -93,11 +93,11 @@ func TestRolesAreRelations(t *testing.T) {
 }
 
 func TestRegistryRejectsClashes(t *testing.T) {
-	a, b := Available()[0], Available()[0]
+	a, b := Available(Settings{})[0], Available(Settings{})[0]
 	if _, err := Registry([]Wirable{a, b}); err == nil {
 		t.Fatal("duplicate module accepted")
 	}
-	if _, err := Select([]string{"nope"}); err == nil {
+	if _, err := Select([]string{"nope"}, Settings{}); err == nil {
 		t.Fatal("unknown module accepted")
 	}
 }

@@ -23,6 +23,8 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/business"
 	"github.com/muhsinmoosa/pos/api/internal/httpapi"
 	"github.com/muhsinmoosa/pos/api/internal/modules"
+	"github.com/muhsinmoosa/pos/api/internal/modules/restaurant"
+	"github.com/muhsinmoosa/pos/api/internal/modules/restaurant/online"
 	"github.com/muhsinmoosa/pos/api/internal/testdb"
 	"github.com/muhsinmoosa/pos/api/internal/users"
 )
@@ -39,8 +41,9 @@ func (headerAuth) Authenticate(r *http.Request) (auth.User, error) {
 }
 
 type env struct {
-	t   *testing.T
-	srv *httptest.Server
+	t    *testing.T
+	srv  *httptest.Server
+	mods []modules.Wirable
 }
 
 type user struct {
@@ -52,7 +55,7 @@ func newUser(name string) user { return user{id: uuid.NewString(), email: name +
 func setup(t *testing.T) *env {
 	gin.SetMode(gin.TestMode)
 	gin.DefaultWriter = io.Discard // no request log lines in test output
-	mods := modules.Available()
+	mods := modules.Available(testSettings)
 	reg, err := modules.Registry(mods)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +81,7 @@ func setup(t *testing.T) *env {
 	})
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv}
+	return &env{t: t, srv: srv, mods: mods}
 }
 
 // do sends a request and decodes the JSON answer into out (if not nil). Returns the status.
@@ -497,3 +500,12 @@ func TestSalesDateFilterUsesStoreTimezone(t *testing.T) {
 		t.Fatalf("%s (Kolkata) total = %d", utcDay, list.Total)
 	}
 }
+
+// sandbox is the online ordering provider the tests use (it records what would have been sent).
+var sandbox = &online.Sandbox{}
+
+var testSettings = func() modules.Settings {
+	sealer, _ := online.NewSealer("test-secret")
+	return modules.Settings{Restaurant: restaurant.Options{Online: &online.Options{
+		Providers: map[string]online.Provider{"sandbox": sandbox}, Sealer: sealer, PublicURL: "http://api.test"}}}
+}()

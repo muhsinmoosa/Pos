@@ -1,6 +1,6 @@
 // Package plans names the subscription plans. What each plan allows is declared next to the thing it limits: the
 // core's in module.CoreLimits ("stores"), each module's in its Info().Limits ("retail.active_products",
-// "hotel.rooms"…). module.Registry puts them together.
+// "restaurant.menu_items"…). module.Registry puts them together.
 package plans
 
 type ID string

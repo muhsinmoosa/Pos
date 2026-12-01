@@ -21,7 +21,8 @@ The architecture overview is in the root `README.md`.
   - Tuple changes go through `Enqueue` inside the transaction (`fga_outbox`), then `Outbox.Flush`.
   - `Memory` evaluates the same model, for tests.
 - `internal/module`: the plug-in system.
-  - `Module` interface: Info (roles, limits), Migrations, FGA, Routes, Usage.
+  - `Module` interface: Info (roles, limits), Migrations, FGA, Routes, Usage. Optional: `PublicRouter` (routes
+    under `/public/<id>`, e.g. webhooks) and `Runner` (background work).
   - `Registry`: clash checks, plans view, role lookup, `Mount` with the per-business "module on" gate (404 when off).
   - `CoreRoles` (manager) and `CoreLimits` (stores).
 - `internal/modules`: `Available()` lists the compiled-in modules. `Select`, `Registry`, `Migrations`, `Model` and `Wire` are the glue. Its tests run every module's `.fga.yaml`.
@@ -44,24 +45,47 @@ The architecture overview is in the root `README.md`.
     - Numbering per store lives in `retail_store_counters`. Stock may go negative.
     - Refunds are partial, with cumulative shares. The daily report uses the store's timezone.
   - `perm` holds the relation names.
-- `hotel`: hotels and guest houses. Roles receptionist and housekeeper; limit `hotel.rooms` (Free 10); a store is a property.
-  - `rooms.go`: room types and rates (business-wide), rooms, housekeeping status.
-  - `guests.go`: guests (business-wide).
-  - `reservations.go`:
-    - Availability per type is checked under a per-property lock (`hotel_settings` row).
-    - The database's exclusion constraint `hotel_reservations_no_double_booking` refuses overlapping stays in one room (→ 409).
-    - Assigning a room of another type moves the stay to that type (an upgrade).
-    - Check-in needs a room and arrival ≤ today. Check-out posts the remaining nights (leaving early: up to today), requires a balance of 0 (422 `balance`), and marks the room dirty.
-    - The board and availability live here too.
-  - `folio.go`: room nights (one per night, a unique index), extra charges, payments and refunds; `NightAudit`.
-  - `report.go`: occupancy, ADR, RevPAR, revenue and payments.
+- `restaurant`: restaurants ("hotels" in South Asian usage; ADR 0002). Roles waiter, kitchen, biller; limit
+  `restaurant.menu_items` (Free 100 active dishes); a store is an outlet.
+  - `menu.go`: categories, dishes (GST rate, veg/non-veg, station), recipes (ingredient quantity per portion), and
+    the outlet menu.
+    - Outlet menu: price override and on/off switch, `portionsLeft` from ingredient stock, `available`.
+    - `menuChanged` and `stockChanged` tell the online channels.
+  - `stock.go`: ingredients (business-wide); stock per outlet with `restaurant_stock_movements`; `consumeKOT`
+    deducts or returns recipe ingredients.
+  - `tables.go`: tables and the floor (each table with its running order).
+  - `orders.go`: one order flow for every channel (dine_in on a table, takeaway, delivery, online).
+    - Lines can be voided; sent lines need `can_void` and a reason. `recalc` takes the bill discount off each line
+      before GST.
+    - Bill (all lines sent or voided), reopen, split payments (only cash overpays). Cancel gives back the
+      ingredients of tickets the kitchen hadn't started.
+    - Numbering lives in `restaurant_settings`, under a row lock.
+    - The partial unique index `restaurant_orders_table_open_key` allows one running order per table.
+  - `kot.go`: sending a KOT makes one ticket per station and deducts ingredients. The kitchen display moves
+    tickets new → preparing → ready → served, forward only. When every ticket of an online order is ready, the
+    platform is told.
+  - `online_orders.go`: implements `online.Restaurant`.
+    - A provider order becomes a restaurant order of type `online`; resending it is idempotent.
+    - `SetOnlineStatus`: accept sends the KOTs; then ready, dispatched, completed (paid online); cancel needs a
+      manager once accepted.
+    - Provider-side updates (`ApplyStatus`, `ApplyRider`) only move orders forward.
+  - `online/`: online ordering, ported from branch `ccr-40fa8756-wl09t7`; on with `ONLINE_ORDERS_ENABLED=true`.
+    - Providers behind the `Provider` interface: `UrbanPiper` and `Sandbox`.
+    - One connection per outlet, with credentials sealed by AES-GCM (`ONLINE_ORDERS_SECRET`).
+    - Webhooks arrive at `/public/restaurant/online/:cid/webhook/:token`; only the token's hash is stored.
+    - Listed dishes live in `restaurant_online_items`. Availability changes are sent as diffs against
+      `restaurant_channel_item_state`.
+    - `Worker` runs `restaurant_channel_jobs` in order per connection, with backoff and 8 attempts. Menu pushes are
+      debounced 60 s and deduplicated (Zomato hides the restaurant from search briefly on every menu update).
+      Availability is re-synced every 30 s.
+  - `report.go`: daily report (sales by channel, payments, top items, ingredient consumption and food cost).
 
 ## Endpoints
 Core:
 - Public: `GET /health`, `GET /public/auth-config`, `GET /public/plans`, `GET /public/modules`
 - Account and businesses:
   - `GET /me`
-  - `POST /businesses` (`modules: ["retail"|"hotel"…]`), `GET|PUT /businesses/:bid`
+  - `POST /businesses` (`modules: ["retail"|"restaurant"…]`), `GET|PUT /businesses/:bid`
   - `PUT|DELETE /businesses/:bid/modules/:module`
 - Locations: `GET|POST /businesses/:bid/stores`, `GET|PUT /stores/:sid`
 - Staff:
@@ -76,13 +100,18 @@ Retail (`/businesses/:bid/retail`, `/stores/:sid/retail`):
 - `sales`, `sales/:id`, `sales/:id/refunds`
 - `reports/daily`
 
-Hotel (`/businesses/:bid/hotel`, `/stores/:sid/hotel`):
-- `room-types` (business)
-- `rooms`, `rooms/:rid`, `rooms/:rid/housekeeping`
-- `board`, `availability?from=&to=`, `guests`
-- `reservations` (GET filters: `status`, `date`, `arriving`, `leaving`, `q`)
-- `reservations/:id` plus actions `/assign`, `/check-in`, `/check-out`, `/cancel`, `/no-show`, `/folio`
-- `night-audit`, `reports/daily`
+Restaurant (`/businesses/:bid/restaurant`, `/stores/:sid/restaurant`):
+- Business: `categories`, `items` (with `recipe`), `ingredients` (CRUD)
+- Outlet menu, tables and floor: `menu`, `menu/:iid` (on/off, price), `tables`, `tables/:tid`, `floor`
+- Orders:
+  - `orders` (GET filters: `status` incl. `running`, `type`, `date`, `q`; POST to open one), `orders/:oid`
+  - actions `/lines`, `/lines/:lid/void`, `/kot`, `/move`, `/bill`, `/reopen`, `/payments`, `/cancel`, `/online-status`
+- Kitchen: `kots` (filters `status`, `station`), `kots/:kid/status`
+- Stock and reports: `stock`, `stock/adjustments`, `stock/:gid/movements`, `reports/daily`
+- Online ordering:
+  - `online/providers`, `online/connections[/:provider]` (PUT, DELETE, `/menu-sync`, `/store-status`, `/jobs`, `/jobs/retry`)
+  - `online/items[/:iid]`, `online/simulate`
+  - Public: `POST /public/restaurant/online/:cid/webhook/:token`
 
 Keep `../packages/api-client/src` in step: `client.ts` (core), `<module>.ts` and `<module>-types.ts`.
 
@@ -96,4 +125,4 @@ Keep `../packages/api-client/src` in step: `client.ts` (core), `<module>.ts` and
 ## Commands
 `make run` · `make test` (needs `TEST_POSTGRES_URL`; the compose stack has `pos_test`) · `make vet` · `make fmt` · `make build` ·
 `make e2e` (against the compose stack: Kratos → Hydra PKCE → API → OpenFGA, both modules).
-CI: `gofmt -l .` must be empty, then `go vet ./...` and `go test -race ./...`. To test the model with the OpenFGA CLI: `fga model test --tests internal/modules/hotel/hotel.fga.yaml` (from `api/`, uses `fga.mod`).
+CI: `gofmt -l .` must be empty, then `go vet ./...` and `go test -race ./...`. To test the model with the OpenFGA CLI: `fga model test --tests internal/modules/restaurant/restaurant.fga.yaml` (from `api/`, uses `fga.mod`).

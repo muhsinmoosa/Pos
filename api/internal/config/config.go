@@ -21,8 +21,10 @@ type Config struct {
 	Hydra   Hydra
 	OpenFGA OpenFGA
 
-	// Modules this server offers (MODULES=retail,hotel); empty = every module in the build.
+	// Modules this server offers (MODULES=retail,restaurant); empty = every module in the build.
 	Modules []string
+
+	OnlineOrders OnlineOrders
 
 	// Emails (Kratos identities) made platform admins on sign-in. Bootstrap for the operators.
 	PlatformAdminEmails []string
@@ -47,6 +49,20 @@ type Hydra struct {
 	DesktopPostLogoutURI string
 	MobilePostLogoutURI  string
 	WebPostLogoutURI     string
+}
+
+// OnlineOrders configures online ordering for the restaurant module (Swiggy, Zomato… through a provider such as
+// UrbanPiper).
+type OnlineOrders struct {
+	Enabled bool // ONLINE_ORDERS_ENABLED=true registers the routes and starts the worker
+	// Encrypts provider credentials at rest. Required in production; changing it makes saved credentials unreadable.
+	Secret string
+	// The API's address as providers reach it (webhook URLs).
+	PublicURL string
+	// UrbanPiper API base URL; "off" = UrbanPiper not offered.
+	UrbanPiperURL string
+	// Offer the "sandbox" provider (simulated orders). Default: on outside production.
+	Sandbox bool
 }
 
 type OpenFGA struct {
@@ -87,6 +103,26 @@ func Load() (Config, error) {
 		},
 		Modules:             list(strings.ToLower(os.Getenv("MODULES"))),
 		PlatformAdminEmails: list(strings.ToLower(os.Getenv("PLATFORM_ADMIN_EMAILS"))),
+	}
+	sandboxDefault := "true"
+	if c.Production {
+		sandboxDefault = "false"
+	}
+	c.OnlineOrders = OnlineOrders{
+		Enabled:       env("ONLINE_ORDERS_ENABLED", "false") == "true",
+		Secret:        os.Getenv("ONLINE_ORDERS_SECRET"),
+		PublicURL:     env("PUBLIC_API_URL", "http://localhost:8080"),
+		UrbanPiperURL: env("URBANPIPER_API_URL", "https://pos-int.urbanpiper.com"),
+		Sandbox:       env("ONLINE_ORDERS_SANDBOX", sandboxDefault) == "true",
+	}
+	if c.OnlineOrders.UrbanPiperURL == "off" {
+		c.OnlineOrders.UrbanPiperURL = ""
+	}
+	if c.OnlineOrders.Enabled && c.OnlineOrders.Secret == "" {
+		if c.Production {
+			return c, fmt.Errorf("production needs ONLINE_ORDERS_SECRET when ONLINE_ORDERS_ENABLED=true")
+		}
+		c.OnlineOrders.Secret = "development-only-online-orders-secret"
 	}
 	if c.Production {
 		var missing []string

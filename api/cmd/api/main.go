@@ -22,6 +22,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/db"
 	"github.com/muhsinmoosa/pos/api/internal/httpapi"
 	"github.com/muhsinmoosa/pos/api/internal/modules"
+	"github.com/muhsinmoosa/pos/api/internal/modules/restaurant/online"
 	"github.com/muhsinmoosa/pos/api/internal/users"
 )
 
@@ -47,6 +48,27 @@ func main() {
 	}
 }
 
+// moduleSettings turns config into the modules' settings (online ordering for restaurants).
+func moduleSettings(cfg config.Config) (modules.Settings, error) {
+	var s modules.Settings
+	if oo := cfg.OnlineOrders; oo.Enabled {
+		sealer, err := online.NewSealer(oo.Secret)
+		if err != nil {
+			return s, err
+		}
+		providers := map[string]online.Provider{}
+		if oo.UrbanPiperURL != "" {
+			providers["urbanpiper"] = online.NewUrbanPiper(oo.UrbanPiperURL)
+		}
+		if oo.Sandbox {
+			providers["sandbox"] = &online.Sandbox{}
+		}
+		s.Restaurant.Online = &online.Options{Providers: providers, Sealer: sealer, PublicURL: oo.PublicURL}
+		slog.Info("online orders enabled", "providers", len(providers))
+	}
+	return s, nil
+}
+
 func run() error {
 	_ = godotenv.Load() // .env is optional; real env vars win
 	cfg, err := config.Load()
@@ -61,7 +83,11 @@ func run() error {
 	defer cancelStart()
 
 	// Modules: what this server offers (MODULES, default all). Each brings migrations, permissions and routes.
-	mods, err := modules.Select(cfg.Modules)
+	settings, err := moduleSettings(cfg)
+	if err != nil {
+		return err
+	}
+	mods, err := modules.Select(cfg.Modules, settings)
 	if err != nil {
 		return err
 	}
@@ -130,6 +156,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go outbox.Run(ctx)
+	reg.Run(ctx) // modules' background work
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)

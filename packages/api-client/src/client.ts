@@ -1,6 +1,6 @@
-import { HotelClient } from "./hotel";
 import type { ClientOptions, Requester } from "./http";
 import { makeRequester, qs } from "./http";
+import { RestaurantClient } from "./restaurant";
 import { RetailClient } from "./retail";
 import type {
   AuthConfig,
@@ -18,17 +18,17 @@ import type {
 
 /**
  * The POS API. Core calls (account, businesses, locations, staff, plans, modules) are on the client itself; each
- * module's calls are on its own sub-client: `client.retail.createSale(…)`, `client.hotel.checkIn(…)`.
+ * module's calls are on its own sub-client: `client.retail.createSale(…)`, `client.restaurant.sendKOT(…)`.
  */
 export class PosClient {
   readonly request: Requester;
   readonly retail: RetailClient;
-  readonly hotel: HotelClient;
+  readonly restaurant: RestaurantClient;
 
   constructor(opts: ClientOptions) {
     this.request = makeRequester(opts);
     this.retail = new RetailClient(this.request);
-    this.hotel = new HotelClient(this.request);
+    this.restaurant = new RestaurantClient(this.request);
   }
 
   // Public
@@ -43,7 +43,7 @@ export class PosClient {
   // Businesses
   createBusiness = (b: {
     name: string;
-    /** Default ["retail"]. A hotel with a gift shop: ["hotel", "retail"]. */
+    /** Default ["retail"]. A restaurant: ["restaurant"]; with a packaged-goods counter: ["restaurant", "retail"]. */
     modules?: ModuleId[];
     currency?: string;
     pricesIncludeTax?: boolean;

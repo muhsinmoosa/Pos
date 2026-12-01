@@ -1,13 +1,13 @@
 // Package module is the plug-in system. The core (sign-in, businesses, locations, staff, plans, permissions) knows
-// nothing about any industry. Everything a kind of business needs, a supermarket's till or a hotel's front desk,
+// nothing about any industry. Everything a kind of business needs, a supermarket's till or a restaurant's kitchen,
 // is a Module, and a business turns on the modules it uses.
 //
 // A module brings, all optional:
 //   - Migrations: its own goose migrations with their own version table, run after the core's. Its tables are
-//     prefixed with its ID (hotel_rooms…) and may reference core tables (businesses, stores, users) only.
+//     prefixed with its ID (restaurant_orders…) and may reference core tables (businesses, stores, users) only.
 //   - FGA: an OpenFGA module file (`module <id>` + `extend type business|store`) adding its roles and permissions.
 //   - Roles: store roles people can be given (cashier, receptionist…), each an OpenFGA relation on store.
-//   - Limits: per-plan maximums ("hotel.rooms": 10 on Free), checked with business.Service.CheckLimit.
+//   - Limits: per-plan maximums ("restaurant.menu_items": 100 on Free), checked with business.Service.CheckLimit.
 //   - Routes: mounted under /businesses/:bid/<id>/… and /stores/:sid/<id>/…, reachable only when the business has
 //     the module turned on (otherwise 404).
 //
@@ -38,7 +38,7 @@ type Role struct {
 	Elevated bool `json:"elevated"`
 }
 
-// Limit is a per-plan maximum. Key is "<module>.<what>", e.g. "hotel.rooms". A plan missing from Max, or mapped to
+// Limit is a per-plan maximum. Key is "<module>.<what>", e.g. "restaurant.menu_items". A plan missing from Max, or mapped to
 // nil, is unlimited.
 type Limit struct {
 	Key  string            `json:"key"`
@@ -61,6 +61,22 @@ type Info struct {
 type Routes struct {
 	Business gin.IRoutes // /businesses/:bid/<id>
 	Store    gin.IRoutes // /stores/:sid/<id>
+}
+
+// PublicRoutes is the group a module's sign-in-free routes go in: /public/<id>. Each route authenticates its caller
+// itself (e.g. a webhook's secret token).
+type PublicRoutes struct {
+	Group gin.IRoutes
+}
+
+// PublicRouter is optional: modules with webhooks or other public routes implement it.
+type PublicRouter interface {
+	PublicRoutes(r PublicRoutes)
+}
+
+// Runner is optional: modules with background work (queues, sync) implement it. Run blocks until ctx ends.
+type Runner interface {
+	Run(ctx context.Context)
 }
 
 type Module interface {

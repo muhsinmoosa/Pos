@@ -108,7 +108,11 @@ services:
       HYDRA_ADMIN_URL: http://hydra:4445
       OPENFGA_API_URL: http://openfga:8080
       PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
-      MODULES: ${MODULES:-}   # retail,hotel… (empty = all)
+      MODULES: ${MODULES:-}   # retail,restaurant… (empty = all)
+      # Restaurant online orders (Swiggy, Zomato through UrbanPiper; "sandbox" simulates orders in development)
+      ONLINE_ORDERS_ENABLED: "true"
+      ONLINE_ORDERS_SECRET: dev-only-online-orders-secret
+      PUBLIC_API_URL: http://localhost:8080
       APP_ENV: development
     ports: ["8080:8080"]
     depends_on: [kratos, hydra, openfga]

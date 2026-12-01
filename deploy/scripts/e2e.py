@@ -128,39 +128,58 @@ check(api(C, "POST", f"/businesses/{biz['id']}/retail/products", {"name": "x", "
 st, rep, _ = api(O, "GET", f"/stores/{store['id']}/retail/reports/daily")
 check(st == 200 and rep["total"] == 12800 and rep["byMethod"]["cash"] == 12800, "owner sees the daily report")
 
-print("Hotel module (OpenFGA modular model: hotel.fga)")
-recep_email = f"recep-{run}@pos.local"
-recep_id = identity(recep_email, "Rita")
-_, _, recep = sign_in(recep_id, "mobile")
-R = recep["access_token"]
-api(R, "GET", "/me")
-st, inn, _ = api(O, "POST", "/businesses", {"name": "Sea View Inn", "storeName": "Beach", "timezone": "Asia/Kolkata",
-                                            "modules": ["hotel"], "pricesIncludeTax": False})
-check(st == 201 and inn["modules"] == ["hotel"] and inn["limits"]["hotel.rooms"] == 10, "hotel business (free: 10 rooms)")
-prop = api(O, "GET", f"/businesses/{inn['id']}/stores")[1][0]
-st, rt, _ = api(O, "POST", f"/businesses/{inn['id']}/hotel/room-types", {"name": "Deluxe", "code": "DLX", "baseRate": 300000, "taxRateBps": 1200})
-check(st == 201, "owner adds a room type (can_manage_hotel)")
-st, room, _ = api(O, "POST", f"/stores/{prop['id']}/hotel/rooms", {"roomTypeId": rt["id"], "number": "101"})
-check(st == 201, "owner adds room 101")
-st, _, _ = api(O, "POST", f"/stores/{prop['id']}/members", {"email": recep_email, "role": "receptionist"})
-check(st == 201, "owner makes Rita a receptionist (hotel role)")
-check(api(R, "POST", f"/stores/{prop['id']}/hotel/rooms", {"roomTypeId": rt["id"], "number": "102"})[0] == 403,
-      "a receptionist can't add rooms")
-import datetime, zoneinfo
-today = datetime.datetime.now(zoneinfo.ZoneInfo("Asia/Kolkata")).date()
-st, res, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations", {"guest": {"name": "Asha", "phone": "+91 9800000000"},
-    "roomTypeId": rt["id"], "roomId": room["id"], "arrival": str(today), "departure": str(today + datetime.timedelta(days=2))})
-check(st == 201 and res["nights"] == 2, "Rita books two nights in 101")
-st, _, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations", {"guest": {"name": "Ben"}, "roomTypeId": rt["id"],
-    "roomId": room["id"], "arrival": str(today + datetime.timedelta(days=1)), "departure": str(today + datetime.timedelta(days=3))})
-check(st == 409, "double-booking 101 is refused by the database")
-st, res, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations/{res['id']}/check-in")
-check(st == 200 and res["status"] == "checked_in", "check-in")
-st, res, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations/{res['id']}/folio", {"kind": "payment", "method": "card", "amount": 336000})
-st, _, _ = api(R, "POST", f"/stores/{prop['id']}/hotel/reservations/{res['id']}/check-out")
-check(st == 200, "leaving early: one night (₹3,360 incl. 12% tax) paid, checked out")
-st, board, _ = api(R, "GET", f"/stores/{prop['id']}/hotel/board")
-check(st == 200 and board[0]["room"]["housekeeping"] == "dirty", "room 101 is dirty on the board")
+print("Restaurant module (hotel): KOT, recipe stock, Swiggy via the sandbox provider")
+waiter_email = f"waiter-{run}@pos.local"
+waiter_id = identity(waiter_email, "Wasim")
+_, _, waiter = sign_in(waiter_id, "mobile")
+W = waiter["access_token"]
+api(W, "GET", "/me")
+st, rb, _ = api(O, "POST", "/businesses", {"name": "Paragon Hotel", "storeName": "MG Road", "timezone": "Asia/Kolkata",
+                                           "modules": ["restaurant"]})
+check(st == 201 and rb["modules"] == ["restaurant"] and rb["limits"]["restaurant.menu_items"] == 100,
+      "restaurant business (free: 100 active dishes)")
+outlet = api(O, "GET", f"/businesses/{rb['id']}/stores")[1][0]
+B, S = f"/businesses/{rb['id']}/restaurant", f"/stores/{outlet['id']}/restaurant"
+st, chicken, _ = api(O, "POST", B + "/ingredients", {"name": "Chicken", "unit": "kg", "cost": 24000})
+st, biryani, _ = api(O, "POST", B + "/items", {"name": "Chicken biryani", "shortCode": "CB", "price": 25000, "foodType": "non_veg",
+                                              "recipe": [{"ingredientId": chicken["id"], "quantity": 0.25}]})
+check(st == 201 and biryani["recipe"][0]["quantity"] == 0.25, "owner adds a dish with its recipe (can_manage_menu)")
+api(O, "POST", S + "/stock/adjustments", {"ingredientId": chicken["id"], "change": 0.75, "reason": "purchase"})
+st, table, _ = api(O, "POST", S + "/tables", {"name": "T1", "seats": 4})
+st, _, _ = api(O, "POST", f"/stores/{outlet['id']}/members", {"email": waiter_email, "role": "waiter"})
+check(st == 201, "owner makes Wasim a waiter (restaurant role)")
+check(api(W, "POST", B + "/items", {"name": "x", "price": 1})[0] == 403, "a waiter can't edit the menu")
+st, o, _ = api(W, "POST", S + "/orders", {"type": "dine_in", "tableId": table["id"], "covers": 2,
+                                          "lines": [{"itemId": biryani["id"], "quantity": 2}]})
+check(st == 201 and o["total"] == 50000, "Wasim opens T1 with two biryanis")
+st, o, _ = api(W, "POST", S + f"/orders/{o['id']}/kot")
+menu = {m["id"]: m for m in api(W, "GET", S + "/menu")[1]}
+check(st == 200 and len(o["kots"]) == 1 and menu[biryani["id"]]["outlet"]["portionsLeft"] == 1,
+      "KOT sent: 0.5 kg chicken used, one biryani left")
+check(api(W, "POST", S + f"/orders/{o['id']}/payments", {"method": "cash", "amount": 50000})[0] == 403,
+      "a waiter can't take payment (biller/manager)")
+api(O, "POST", S + f"/orders/{o['id']}/bill")
+st, o, _ = api(O, "POST", S + f"/orders/{o['id']}/payments", {"method": "upi", "amount": 50000})
+check(st == 201 and o["status"] == "paid", "billed and paid by UPI; table free")
+
+st, conn, _ = api(O, "PUT", S + "/online/connections/sandbox", {"platforms": ["swiggy", "zomato"]})
+check(st == 200 and conn["webhookToken"], "outlet connected to the sandbox provider (stands in for UrbanPiper)")
+api(O, "PUT", S + f"/online/items/{biryani['id']}", {"listed": True})
+hook = urlparse(conn["webhookUrl"]).path
+order = {"Order": {"ExternalID": f"UP-{run}", "Platform": "swiggy", "PlatformOrderID": "SW-1", "CustomerName": "Asha",
+                   "Lines": [{"ItemRef": biryani["id"], "Name": "Chicken biryani", "Quantity": 1, "UnitPrice": 27500, "Total": 27500}],
+                   "Total": 27500}}
+st, _, _ = req("POST", API + hook, order)
+check(st == 200, "a Swiggy order arrives on the outlet's webhook")
+online_orders = api(W, "GET", S + "/orders?type=online&status=running")[1]["items"]
+check(len(online_orders) == 1 and online_orders[0]["online"]["status"] == "placed", "it shows up as a restaurant order (placed)")
+st, oo, _ = api(W, "POST", S + f"/orders/{online_orders[0]['id']}/online-status", {"status": "accepted"})
+menu = {m["id"]: m for m in api(W, "GET", S + "/menu")[1]}
+check(st == 200 and len(oo["kots"]) == 1 and not menu[biryani["id"]]["outlet"]["available"],
+      "accepted: KOT to the kitchen, last chicken used, biryani sold out (goes out of stock online)")
+st, _, _ = req("POST", API + hook, {"Status": {"ExternalID": f"UP-{run}", "Status": "completed"}})
+oo = api(W, "GET", S + f"/orders/{oo['id']}")[1]
+check(oo["online"]["status"] == "completed" and oo["status"] == "paid", "the platform completes it: paid online")
 
 print("Tokens")
 st, ref, _ = req("POST", cfg["tokenEndpoint"], {"grant_type": "refresh_token", "refresh_token": owner["refresh_token"],

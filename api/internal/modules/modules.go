@@ -11,7 +11,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/business"
 	"github.com/muhsinmoosa/pos/api/internal/db"
 	"github.com/muhsinmoosa/pos/api/internal/module"
-	"github.com/muhsinmoosa/pos/api/internal/modules/hotel"
+	"github.com/muhsinmoosa/pos/api/internal/modules/restaurant"
 	"github.com/muhsinmoosa/pos/api/internal/modules/retail"
 )
 
@@ -21,14 +21,19 @@ type Wirable interface {
 	Wire(pool *pgxpool.Pool, biz *business.Service)
 }
 
+// Settings are the modules' own settings (from config).
+type Settings struct {
+	Restaurant restaurant.Options
+}
+
 // Available returns every module this build includes (fresh instances).
-func Available() []Wirable {
-	return []Wirable{retail.Definition(), hotel.Definition()}
+func Available(s Settings) []Wirable {
+	return []Wirable{retail.Definition(), restaurant.Definition(s.Restaurant)}
 }
 
 // Select keeps the modules named in ids (all of them when ids is empty), in Available's order.
-func Select(ids []string) ([]Wirable, error) {
-	all := Available()
+func Select(ids []string, s Settings) ([]Wirable, error) {
+	all := Available(s)
 	if len(ids) == 0 {
 		return all, nil
 	}

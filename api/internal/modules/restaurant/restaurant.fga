@@ -1,0 +1,28 @@
+module restaurant
+
+# Restaurants ("hotels" in South Asian usage): menu, recipes, ingredient stock, tables, orders from every channel
+# (dine-in, takeaway, delivery, Swiggy/Zomato), kitchen order tickets, bills.
+
+extend type business
+  relations
+    # Menu, prices, recipes and ingredients (business-wide).
+    define can_manage_menu: owner or admin
+
+extend type store
+  relations
+    # Store roles added by this module (store_members.role).
+    define waiter: [user]
+    define kitchen: [user]
+    define biller: [user]
+
+    # Take orders, send KOTs, print bills (waiters, the billing counter, managers).
+    define can_take_orders: waiter or biller or manager or owner from business or admin from business
+    # Take payments and close bills; apply discounts.
+    define can_settle: biller or manager or owner from business or admin from business
+    # Kitchen display: see tickets, mark preparing/ready.
+    define can_cook: kitchen or manager or owner from business or admin from business
+    # Void items already sent to the kitchen, cancel orders.
+    define can_void: manager or owner from business or admin from business
+    # Tables, ingredient stock, dish availability, online channels of this outlet.
+    define can_run_outlet: manager or owner from business or admin from business
+    define can_view_restaurant_reports: manager or owner from business or admin from business or can_view from business

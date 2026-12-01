@@ -14,7 +14,7 @@ var coreFGA string
 
 // ModelFile is one OpenFGA module file (the core's or a module's).
 type ModelFile struct {
-	Name     string // e.g. "hotel.fga"
+	Name     string // e.g. "restaurant.fga"
 	Contents string
 }
 

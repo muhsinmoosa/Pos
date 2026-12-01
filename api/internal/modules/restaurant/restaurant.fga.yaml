@@ -1,0 +1,47 @@
+# fga model test --tests internal/modules/restaurant/restaurant.fga.yaml   (from api/)
+name: restaurant
+model_file: ../../../fga.mod
+tuples:
+  - { user: user:help, relation: support, object: platform:pos }
+  - { user: platform:pos, relation: platform, object: business:spice }
+  - { user: user:sana, relation: owner, object: business:spice }
+  - { user: user:arun, relation: admin, object: business:spice }
+  - { user: business:spice, relation: business, object: store:mgroad }
+  - { user: business:spice, relation: business, object: store:fort }
+  - { user: user:mani, relation: manager, object: store:mgroad }
+  - { user: user:wasim, relation: waiter, object: store:mgroad }
+  - { user: user:wasim, relation: member, object: store:mgroad }
+  - { user: user:kumar, relation: kitchen, object: store:mgroad }
+  - { user: user:kumar, relation: member, object: store:mgroad }
+  - { user: user:bindu, relation: biller, object: store:mgroad }
+  - { user: user:bindu, relation: member, object: store:mgroad }
+tests:
+  - name: restaurant permissions
+    check:
+      - user: user:sana
+        object: business:spice
+        assertions: { can_manage_menu: true }
+      - user: user:mani
+        object: business:spice
+        assertions: { can_manage_menu: false }
+      - user: user:wasim
+        object: store:mgroad
+        assertions: { can_take_orders: true, can_settle: false, can_cook: false, can_void: false, can_run_outlet: false, can_view: true }
+      - user: user:wasim
+        object: store:fort
+        assertions: { can_take_orders: false, can_view: false }
+      - user: user:kumar
+        object: store:mgroad
+        assertions: { can_cook: true, can_take_orders: false, can_settle: false }
+      - user: user:bindu
+        object: store:mgroad
+        assertions: { can_settle: true, can_take_orders: true, can_void: false, can_view_restaurant_reports: false }
+      - user: user:mani
+        object: store:mgroad
+        assertions: { can_void: true, can_run_outlet: true, can_cook: true, can_settle: true, can_view_restaurant_reports: true }
+      - user: user:arun
+        object: store:fort
+        assertions: { can_take_orders: true, can_run_outlet: true }
+      - user: user:help
+        object: store:mgroad
+        assertions: { can_view_restaurant_reports: true, can_take_orders: false }

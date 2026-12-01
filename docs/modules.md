@@ -6,10 +6,10 @@ locations, staff, plans and permissions, and nothing about any industry. Each in
 | Module | For | Store roles it adds | Plan limits it adds |
 |---|---|---|---|
 | `retail` | supermarkets, hypermarkets, groceries, shops | cashier | `retail.active_products` (Free: 100) |
-| `hotel` | hotels, guest houses | receptionist, housekeeper | `hotel.rooms` (Free: 10) |
+| `restaurant` | restaurants ("hotels"), cafés, cloud kitchens; Swiggy and Zomato orders | waiter, kitchen, biller | `restaurant.menu_items` (Free: 100) |
 
-A business turns on the modules it uses (`business_modules`). A hotel with a gift shop runs `hotel` and `retail`
-in the same property, and one person can hold several roles there (receptionist and cashier). A module that is
+A business turns on the modules it uses (`business_modules`). A restaurant with a packaged-snacks counter runs
+`restaurant` and `retail` in the same outlet, and one person can hold several roles there (waiter and cashier). A module that is
 off for a business answers 404 on all its routes, and its roles can't be given. Turning a module off keeps its
 data, and turning it back on brings everything back.
 
@@ -18,7 +18,7 @@ data, and turning it back on brings everything back.
 | Need | Core piece |
 |---|---|
 | Who is calling | `auth.UserFrom(c)` (Kratos identity, from a Hydra token) |
-| Tenancy | `businesses`, `stores` (a location: shop, branch, hotel property), `users` tables to reference |
+| Tenancy | `businesses`, `stores` (a location: shop, branch, restaurant outlet), `users` tables to reference |
 | Permission checks | `biz.RequireBusiness(ctx, user, relation, bid)` / `biz.RequireStore(ctx, user, relation, sid)`: 404 if the caller can't see it, 403 if they can see it but not do this |
 | Business settings | `biz.Settings(ctx, q, bid)`: currency, tax-inclusive prices, plan |
 | Plan limits | `biz.CheckLimit(ctx, tx, bid, "mymodule.things", count)`: locks the business row, 402 `plan_limit` when full |
@@ -59,15 +59,20 @@ data, and turning it back on brings everything back.
        define can_sell_fashion: stylist or manager or owner from business or admin from business
    ```
    Name your relations so they don't clash with other modules. Write tests in `fashion.fga.yaml` (same format as
-   `internal/modules/hotel/hotel.fga.yaml`) and add the file to `api/fga.mod`. `go test ./internal/modules` runs
+   `internal/modules/restaurant/restaurant.fga.yaml`) and add the file to `api/fga.mod`. `go test ./internal/modules` runs
    every module's model tests against the combined model.
 4. **Routes**: in `Routes(r module.Routes)`, register on `r.Business` (mounted at `/businesses/:bid/fashion`) and
    `r.Store` (mounted at `/stores/:sid/fashion`). Every handler checks its permission with
    `biz.RequireStore`/`RequireBusiness` and scopes every query by the business or store ID.
+   Optional hooks:
+   * `PublicRoutes(module.PublicRoutes)` for webhooks under `/public/fashion` (each route authenticates itself).
+   * `Run(ctx)` for background work (queues, sync).
+
+   The restaurant module uses both for online orders.
 5. **Usage**: `Usage(ctx, q, bid)` returns the counts your limits measure, for example `{"fashion.styles": 37}`.
 6. **Register** the module in `api/internal/modules/modules.go` (`Available`). Servers can offer a subset with
-   `MODULES=retail,hotel`.
-7. **Tests**: HTTP tests in `api/internal/apitest/` (see `hotel_test.go`). `setup(t)` already wires every module.
+   `MODULES=retail,restaurant`.
+7. **Tests**: HTTP tests in `api/internal/apitest/` (see `restaurant_test.go`). `setup(t)` already wires every module.
 8. **Client**: in `packages/api-client/src`, add `fashion-types.ts` and `fashion.ts` (a `FashionClient` over
    `/businesses/:bid/fashion` and `/stores/:sid/fashion`), put it on `PosClient` as `client.fashion`, and extend
    `ModuleId`, `StoreRole` and `LimitKey`.
@@ -88,5 +93,6 @@ start ─▶ modules.Select(MODULES) ─▶ registry (unique IDs, roles, limit k
       ─▶ authz.BuildModel(core.fga + each <id>.fga) ─▶ OpenFGA (uploaded when changed)
       ─▶ business.Service (core) ─▶ each module's Wire(pool, biz)
       ─▶ router: core routes + each module under /businesses/:bid/<id> and /stores/:sid/<id>, behind a
-         "module is on for this business" gate
+         "module is on for this business" gate; modules' public routes under /public/<id>
+      ─▶ each Runner module's Run(ctx) (background work)
 ```

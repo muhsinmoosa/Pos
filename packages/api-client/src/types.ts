@@ -1,5 +1,5 @@
 // Core types of the POS API (api/ in this repo): accounts, businesses, locations, staff, plans, modules.
-// Module types live next to their clients (retail.ts, hotel.ts). Keep in step with the Go handlers.
+// Module types live next to their clients (retail.ts, restaurant.ts). Keep in step with the Go handlers.
 //
 // Conventions
 // - Money is an integer in minor units (paise, cents) of the business currency.
@@ -11,9 +11,9 @@
 export type Plan = "free" | "pro";
 export type BusinessRole = "owner" | "admin";
 /** Module IDs this client knows. The server may offer more (GET /public/modules). */
-export type ModuleId = "retail" | "hotel";
-/** Store roles: core "manager" plus each module's (retail: cashier; hotel: receptionist, housekeeper). */
-export type StoreRole = "manager" | "cashier" | "receptionist" | "housekeeper" | (string & {});
+export type ModuleId = "retail" | "restaurant";
+/** Store roles: core "manager" plus each module's (retail: cashier; restaurant: waiter, kitchen, biller). */
+export type StoreRole = "manager" | "cashier" | "waiter" | "kitchen" | "biller" | (string & {});
 export type PaymentMethod = "cash" | "card" | "upi" | "other";
 
 export interface User {
@@ -23,10 +23,10 @@ export interface User {
 }
 
 /**
- * Limit keys: "stores" (core), "retail.active_products" (active products at a time), "hotel.rooms" (active rooms).
+ * Limit keys: "stores" (core), "retail.active_products" (active products at a time), "restaurant.menu_items" (active dishes).
  * Modules may add more; names are in ModuleInfo.limits.
  */
-export type LimitKey = "stores" | "retail.active_products" | "hotel.rooms" | (string & {});
+export type LimitKey = "stores" | "retail.active_products" | "restaurant.menu_items" | (string & {});
 
 export interface PlanInfo {
   id: Plan;
@@ -70,7 +70,7 @@ export interface Business {
   createdAt: string;
 }
 
-/** A location of a business: a shop, a branch, a hotel property. */
+/** A location of a business: a shop, a branch, a restaurant outlet. */
 export interface Store {
   id: string;
   businessId: string;
@@ -81,7 +81,7 @@ export interface Store {
   timezone: string; // IANA, e.g. "Asia/Kolkata"
   /** The caller's main role here: their business role (owner/admin) if any, else their first store role. */
   role: BusinessRole | StoreRole;
-  /** The caller's store roles here (a receptionist can also be a cashier). */
+  /** The caller's store roles here (a waiter can also be a cashier). */
   roles: StoreRole[];
   createdAt: string;
 }

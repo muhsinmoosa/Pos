@@ -199,6 +199,24 @@ func (r *Registry) Mount(authed gin.IRouter, pool *pgxpool.Pool) {
 	}
 }
 
+// MountPublic adds the public routes of modules that have any, under /public/<id>.
+func (r *Registry) MountPublic(root gin.IRouter) {
+	for _, m := range r.mods {
+		if p, ok := m.(PublicRouter); ok {
+			p.PublicRoutes(PublicRoutes{Group: root.Group("/public/" + m.Info().ID)})
+		}
+	}
+}
+
+// Run starts every module's background work and returns at once; it stops when ctx ends.
+func (r *Registry) Run(ctx context.Context) {
+	for _, m := range r.mods {
+		if run, ok := m.(Runner); ok {
+			go run.Run(ctx)
+		}
+	}
+}
+
 func gate(pool *pgxpool.Pool, module, query, param string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param(param)

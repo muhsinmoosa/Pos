@@ -4,7 +4,11 @@ A hosted business platform with native apps. It has a small **core** (sign-in, b
 permissions) and **modules** for each kind of business, which a business turns on:
 
 * **retail**: point of sale for supermarkets, hypermarkets, groceries and shops.
-* **hotel**: hotel ERP: rooms and rates, reservations, check-in/out, guest bills, housekeeping, night audit.
+* **restaurant**: hotel (restaurant) ERP.
+  * Menu and recipes, ingredient stock, tables, KOT and a kitchen display, bills.
+  * Swiggy and Zomato orders through UrbanPiper, with dishes going "sold out" when their ingredients run out.
+  * Research: [`muhsinmoosa/Hotel-erp`](https://github.com/muhsinmoosa/Hotel-erp); see
+    [ADR 0002](docs/decisions/0002-restaurant-module-and-online-orders.md).
 
 More modules (a clothing store, for example) plug in the same way: see [`docs/modules.md`](docs/modules.md) and
 [ADR 0001](docs/decisions/0001-modular-platform.md).
@@ -24,7 +28,7 @@ More modules (a clothing store, for example) plug in the same way: see [`docs/mo
 |---|---|---|---|
 | `stores` (locations) | core | 1 | unlimited |
 | `retail.active_products` | retail | 100 at a time (inactive and deleted ones don't count) | unlimited |
-| `hotel.rooms` | hotel | 10 (placeholder) | unlimited |
+| `restaurant.menu_items` | restaurant | 100 active dishes at a time | unlimited |
 
 Each limit is declared next to what it limits (`module.CoreLimits`, each module's `Info().Limits`), and
 `business.CheckLimit` enforces it in the same transaction as the change, holding a lock on the business row so
@@ -57,9 +61,10 @@ until usage is back under the free limits.
     * `business`: owner, admin. Only the owner handles billing.
     * `store`: manager, plus `member`, which any role at the location grants.
   * [retail](api/internal/modules/retail/retail.fga): cashier, `can_sell`, `can_refund`…
-  * [hotel](api/internal/modules/hotel/hotel.fga): receptionist, housekeeper, `can_front_desk`, `can_housekeep`…
+  * [restaurant](api/internal/modules/restaurant/restaurant.fga): waiter, kitchen, biller, `can_take_orders`,
+    `can_cook`, `can_settle`, `can_void`…
 
-  A person can hold several roles at one location, for example receptionist and the gift shop's cashier.
+  A person can hold several roles at one location, for example waiter and the snacks counter's cashier.
 
   Role changes are written to `fga_outbox` in the same Postgres transaction as the membership rows. They are applied
   to OpenFGA right after the commit, and retried in the background if that fails.

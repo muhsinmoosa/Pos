@@ -93,6 +93,10 @@ func NewRouter(d Deps) *gin.Engine {
 		}
 	}
 
+	if d.Modules != nil {
+		d.Modules.MountPublic(r)
+	}
+
 	authed := r.Group("/", auth.Require(d.Auth), syncUser(d))
 	for _, f := range d.Features {
 		f.RegisterAuthed(authed)

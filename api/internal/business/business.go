@@ -86,7 +86,7 @@ type CreateInput struct {
 	PricesIncludeTax *bool    `json:"pricesIncludeTax"`
 	StoreName        string   `json:"storeName"`
 	Timezone         string   `json:"timezone"`
-	Modules          []string `json:"modules"` // e.g. ["retail"], ["hotel"], ["hotel", "retail"]; default ["retail"]
+	Modules          []string `json:"modules"` // e.g. ["retail"], ["restaurant"], ["restaurant", "retail"]; default ["retail"]
 }
 
 func cleanName(field, s string, max int) (string, error) {
