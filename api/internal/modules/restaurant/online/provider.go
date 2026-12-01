@@ -69,6 +69,7 @@ type MenuItem struct {
 	Category    string
 	Price       int64
 	TaxRateBps  int
+	FoodType    string // veg | non_veg | egg (platforms show the marker)
 	InStock     bool
 }
 
@@ -95,19 +96,22 @@ type OrderEvent struct {
 	CustomerAddress string
 	Instructions    string
 	PaymentMethod   string
-	Lines           []OrderLineEvent
-	Subtotal        int64
-	Discount        int64
-	Tax             int64
-	Charges         int64
-	Total           int64
+	// PricesExcludeTax: line prices are before tax (UrbanPiper sends the pre-tax catalogue price back). Otherwise
+	// they are read the way the business enters prices.
+	PricesExcludeTax bool
+	Lines            []OrderLineEvent
+	Subtotal         int64
+	Discount         int64
+	Tax              int64
+	Charges          int64
+	Total            int64
 }
 
 type OrderLineEvent struct {
 	ItemRef   string // our menu item ID when the item came from our menu
 	Name      string
 	Quantity  float64
-	UnitPrice int64
+	UnitPrice int64 // per unit, add-ons included
 	Total     int64
 	Note      string // options and add-ons
 }

@@ -37,7 +37,7 @@ func TestUrbanPiperCalls(t *testing.T) {
 	up, got := fakeUrbanPiper(t, 200)
 	ctx := context.Background()
 	menu := Menu{PricesIncludeTax: true, Items: []MenuItem{
-		{Ref: "p1", Name: "Biryani", CategoryRef: "c1", Category: "Mains", Price: 26250, TaxRateBps: 500, InStock: true},
+		{Ref: "p1", Name: "Biryani", CategoryRef: "c1", Category: "Mains", Price: 26250, TaxRateBps: 500, FoodType: "non_veg", InStock: true},
 		{Ref: "p2", Name: "Water", CategoryRef: "uncategorized", Category: "Other", Price: 2000, InStock: false},
 	}}
 	if err := up.PushMenu(ctx, upConn, menu); err != nil {
@@ -96,6 +96,18 @@ func TestUrbanPiperCalls(t *testing.T) {
 	}
 }
 
+func TestCatalogueVegMarker(t *testing.T) {
+	cat := buildCatalogue(Menu{Items: []MenuItem{
+		{Ref: "a", Name: "Paneer tikka", FoodType: "veg"}, {Ref: "b", Name: "Biryani", FoodType: "non_veg"},
+		{Ref: "c", Name: "Egg curry", FoodType: "egg"},
+	}})
+	for i, want := range []string{"1", "2", "3"} {
+		if cat.Items[i].FoodType != want {
+			t.Errorf("%s food_type = %q, want %q", cat.Items[i].Title, cat.Items[i].FoodType, want)
+		}
+	}
+}
+
 func TestUrbanPiperErrors(t *testing.T) {
 	ctx := context.Background()
 	up, _ := fakeUrbanPiper(t, 401)
@@ -119,8 +131,8 @@ func TestUrbanPiperWebhooks(t *testing.T) {
 	    "details": {"id": 4815162342, "channel": "zomato", "order_state": "Placed", "created": 1764500000000,
 	      "order_subtotal": 500.0, "order_total": 546.5, "total_taxes": 25.0, "total_charges": 30.0, "discount": 8.5,
 	      "instructions": "Less spicy", "ext_platforms": [{"name": "zomato", "id": "Z-99"}]},
-	    "items": [{"merchant_id": "p1", "title": "Biryani", "quantity": 2, "price": 250.0, "total": 500.0,
-	      "options_to_add": [{"title": "Raita", "price": 0}]}],
+	    "items": [{"merchant_id": "p1", "title": "Biryani", "quantity": 2, "price": 250.0, "total": 580.0,
+	      "options_to_add": [{"title": "Raita", "price": 0}, {"title": "Extra chicken", "price": 40.0}]}],
 	    "payment": [{"option": "prepaid", "amount": 546.5}]
 	  },
 	  "customer": {"name": "Asha", "phone": "+919811111111", "address": {"line_1": "12 MG Road", "city": "Bengaluru", "pin": "560001"}}
@@ -135,7 +147,9 @@ func TestUrbanPiperWebhooks(t *testing.T) {
 		!o.PlacedAt.Equal(time.UnixMilli(1764500000000)) {
 		t.Fatalf("order = %+v", o)
 	}
-	if l := o.Lines[0]; l.ItemRef != "p1" || l.Quantity != 2 || l.UnitPrice != 25000 || l.Note != "+ Raita" {
+	// Paid add-ons are part of the unit price; UrbanPiper's prices are the pre-tax ones we pushed.
+	if l := o.Lines[0]; l.ItemRef != "p1" || l.Quantity != 2 || l.UnitPrice != 29000 || l.Note != "+ Raita; + Extra chicken" ||
+		!o.PricesExcludeTax {
 		t.Fatalf("line = %+v", l)
 	}
 

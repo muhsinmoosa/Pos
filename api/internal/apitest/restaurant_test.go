@@ -538,3 +538,49 @@ func TestModulesAreSeparate(t *testing.T) {
 		t.Fatalf("usage = %v limits = %v", b.Usage, b.Limits)
 	}
 }
+
+// UrbanPiper sends back the pre-tax prices we pushed; the business enters prices with GST. The order must not
+// read pre-tax prices as tax-inclusive, paid add-ons must be charged, and completion records what the platform
+// charged (with its packaging charge and promotion).
+func TestRestaurantOnlinePlatformMoney(t *testing.T) {
+	e := setup(t)
+	f := e.newRestaurant() // prices include tax
+	S := "/stores/" + f.sid + "/restaurant"
+	var conn struct{ ID, WebhookToken string }
+	e.must(200, f.owner, "PUT", S+"/online/connections/sandbox", map[string]any{"platforms": []string{"zomato"}}, &conn)
+	webhook := "/public/restaurant/online/" + conn.ID + "/webhook/" + conn.WebhookToken
+	// 2 × (₹250 biryani + ₹40 extra chicken) before 5% GST = ₹580 + ₹29 tax; + ₹30 packaging − ₹8.50 promo = ₹630.50
+	e.must(200, user{}, "POST", webhook, map[string]any{"Order": map[string]any{
+		"ExternalID": "Z-4815", "Platform": "zomato", "PricesExcludeTax": true,
+		"Lines": []map[string]any{{"ItemRef": f.biryani, "Name": "Chicken biryani", "Quantity": 2, "UnitPrice": 25000, "Total": 58000,
+			"Note": "+ Extra chicken"}},
+		"Subtotal": 58000, "Tax": 2900, "Charges": 3000, "Discount": 850, "Total": 63050,
+	}}, nil)
+	var page struct{ Items []rOrder }
+	e.must(200, f.waiter, "GET", S+"/orders?type=online", nil, &page)
+	o := page.Items[0]
+	if o.Lines[0].Quantity != 2 || o.Tax != 2900 || o.Total != 60900 {
+		t.Fatalf("online order money = %+v", o)
+	}
+	var full struct {
+		Online struct {
+			PlatformTotal, PlatformCharges, PlatformDiscount int64
+		}
+		Payments []struct {
+			Method string
+			Amount int64
+		}
+		Paid   int64
+		Status string
+	}
+	e.must(200, f.waiter, "GET", S+"/orders/"+o.ID, nil, &full)
+	if full.Online.PlatformTotal != 63050 || full.Online.PlatformCharges != 3000 || full.Online.PlatformDiscount != 850 {
+		t.Fatalf("platform money = %+v", full.Online)
+	}
+	e.must(200, f.waiter, "POST", S+"/orders/"+o.ID+"/online-status", map[string]any{"status": "accepted"}, nil)
+	e.must(200, user{}, "POST", webhook, map[string]any{"Status": map[string]any{"ExternalID": "Z-4815", "Status": "completed"}}, nil)
+	e.must(200, f.waiter, "GET", S+"/orders/"+o.ID, nil, &full)
+	if full.Status != "paid" || full.Paid != 63050 || len(full.Payments) != 1 || full.Payments[0].Method != "online" || full.Payments[0].Amount != 63050 {
+		t.Fatalf("completed = %+v", full)
+	}
+}

@@ -82,7 +82,10 @@ type upItem struct {
 	CurrentStock     int      `json:"current_stock"` // -1: not tracked by UrbanPiper (we send availability instead)
 	CategoryRefIDs   []string `json:"category_ref_ids"`
 	FulfillmentModes []string `json:"fulfillment_modes"`
+	FoodType         string   `json:"food_type,omitempty"` // "1" veg, "2" non-veg, "3" egg (verify against the sandbox)
 }
+
+var upFoodTypes = map[string]string{"veg": "1", "non_veg": "2", "egg": "3"}
 
 type upTax struct {
 	Code       string         `json:"code"`
@@ -126,6 +129,7 @@ func buildCatalogue(m Menu) upCatalogue {
 		cat.Items = append(cat.Items, upItem{
 			RefID: it.Ref, Title: it.Name, Available: it.InStock, SoldAtStore: true, Price: rupees(price), CurrentStock: -1,
 			CategoryRefIDs: []string{it.CategoryRef}, FulfillmentModes: []string{"delivery", "pickup"},
+			FoodType: upFoodTypes[it.FoodType],
 		})
 		if it.TaxRateBps > 0 {
 			byRate[it.TaxRateBps] = append(byRate[it.TaxRateBps], it.Ref)
@@ -312,6 +316,7 @@ func (u *UrbanPiper) ParseWebhook(body []byte) ([]Event, error) {
 			ExternalID: string(d.ID), Platform: strings.ToLower(d.Channel), Instructions: d.Instructions,
 			Subtotal: minor(d.Subtotal), Discount: minor(d.Discount), Tax: minor(d.TotalTaxes), Charges: minor(d.TotalCharges),
 			Total: minor(d.Total), PlacedAt: time.Now(),
+			PricesExcludeTax: true, // the catalogue we push carries pre-tax prices
 		}
 		if d.Created > 0 {
 			o.PlacedAt = time.UnixMilli(d.Created)
@@ -339,8 +344,10 @@ func (u *UrbanPiper) ParseWebhook(body []byte) ([]Event, error) {
 		}
 		for _, it := range w.Order.Items {
 			var notes []string
+			unit := it.Price
 			for _, op := range it.OptionsToAdd {
 				notes = append(notes, "+ "+op.Title)
+				unit += op.Price // paid add-ons are part of the line's price
 			}
 			for _, op := range it.OptionsRemove {
 				notes = append(notes, "− "+op.Title)
@@ -349,7 +356,7 @@ func (u *UrbanPiper) ParseWebhook(body []byte) ([]Event, error) {
 				notes = append(notes, s)
 			}
 			o.Lines = append(o.Lines, OrderLineEvent{
-				ItemRef: it.MerchantID, Name: it.Title, Quantity: it.Quantity, UnitPrice: minor(it.Price), Total: minor(it.Total),
+				ItemRef: it.MerchantID, Name: it.Title, Quantity: it.Quantity, UnitPrice: minor(unit), Total: minor(it.Total),
 				Note: strings.Join(notes, "; "),
 			})
 		}

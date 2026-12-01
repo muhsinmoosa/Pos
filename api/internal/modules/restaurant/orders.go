@@ -69,8 +69,13 @@ type OnlineInfo struct {
 	PlatformOrderID string `json:"platformOrderId"`
 	Status          string `json:"status"` // placed | accepted | ready | dispatched | completed | cancelled
 	PaymentMethod   string `json:"paymentMethod"`
-	PlatformTotal   *int64 `json:"platformTotal"`
-	Rider           Rider  `json:"rider"`
+	// What the platform charged the customer (lines + charges − discount, tax included). Completion records this as
+	// the payment; it can differ from Total (our lines) by the platform's charges and discounts.
+	PlatformTotal    *int64 `json:"platformTotal"`
+	PlatformCharges  int64  `json:"platformCharges"`  // packaging, delivery…
+	PlatformDiscount int64  `json:"platformDiscount"` // promotions
+	PlatformTax      *int64 `json:"platformTax"`
+	Rider            Rider  `json:"rider"`
 }
 
 type Order struct {
@@ -114,7 +119,7 @@ const orderSelect = `SELECT o.id, o.store_id, o.number, st.code, o.type, o.chann
 	o.status, o.customer_name, o.customer_phone, o.customer_address, o.note, o.discount_bps, o.subtotal, o.discount, o.tax,
 	o.total, o.paid, o.change, o.cancel_reason, COALESCE(NULLIF(u.name, ''), u.email, ''), o.created_at, o.billed_at,
 	o.closed_at, c.provider, o.external_id, o.platform_order_id, o.online_status, o.payment_method, o.platform_total,
-	o.rider_status, o.rider_name, o.rider_phone
+	o.platform_charges, o.platform_discount, o.platform_tax, o.rider_status, o.rider_name, o.rider_phone
 	FROM restaurant_orders o
 	JOIN stores st ON st.id = o.store_id
 	LEFT JOIN restaurant_tables t ON t.id = o.table_id
@@ -132,7 +137,7 @@ func scanOrder(row pgx.Row) (Order, error) {
 		&o.Status, &o.Customer.Name, &o.Customer.Phone, &o.Customer.Address, &o.Note, &o.DiscountBps, &o.Subtotal, &o.Discount,
 		&o.Tax, &o.Total, &o.Paid, &o.Change, &o.CancelReason, &o.WaiterName, &o.CreatedAt, &o.BilledAt, &o.ClosedAt,
 		&provider, &externalID, &on.PlatformOrderID, &onlineStatus, &on.PaymentMethod, &on.PlatformTotal,
-		&on.Rider.Status, &on.Rider.Name, &on.Rider.Phone)
+		&on.PlatformCharges, &on.PlatformDiscount, &on.PlatformTax, &on.Rider.Status, &on.Rider.Name, &on.Rider.Phone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, apperr.ErrNotFound
 	}
@@ -518,11 +523,13 @@ func (s *Service) addLines(ctx context.Context, tx pgx.Tx, userID, storeID, orde
 	return recalc(ctx, tx, orderID)
 }
 
-// recalc works out an order's totals from its lines: the bill discount comes off each line before tax.
+// recalc works out an order's totals from its lines: the bill discount comes off each line before tax. Line prices
+// include tax per the business setting, unless the order says otherwise (online orders priced before tax).
 func recalc(ctx context.Context, tx pgx.Tx, orderID string) error {
 	var includeTax bool
 	var discountBps int
-	if err := tx.QueryRow(ctx, `SELECT b.prices_include_tax, o.discount_bps FROM restaurant_orders o JOIN businesses b ON b.id = o.business_id
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(o.prices_include_tax, b.prices_include_tax), o.discount_bps
+		FROM restaurant_orders o JOIN businesses b ON b.id = o.business_id
 		WHERE o.id = $1`, orderID).Scan(&includeTax, &discountBps); err != nil {
 		return err
 	}

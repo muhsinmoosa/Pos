@@ -68,7 +68,7 @@ func (s *Service) OnlineMenu(ctx context.Context, storeID string) ([]online.Menu
 	out := make([]online.MenuItem, 0, len(items))
 	for _, it := range items {
 		m := online.MenuItem{Ref: it.ID, Name: it.Name, SKU: it.ShortCode, CategoryRef: "uncategorized", Category: "Other",
-			Price: it.Outlet.Price, TaxRateBps: it.TaxRateBps, InStock: it.Outlet.Available}
+			Price: it.Outlet.Price, TaxRateBps: it.TaxRateBps, FoodType: it.FoodType, InStock: it.Outlet.Available}
 		if it.CategoryID != nil {
 			m.CategoryRef, m.Category = *it.CategoryID, cats[*it.CategoryID]
 		}
@@ -154,15 +154,23 @@ func (s *Service) IngestOrder(ctx context.Context, c online.Conn, e online.Order
 			return err
 		}
 		note := clip(e.Instructions, 500)
-		total := e.Total
+		var includeTax *bool // null: read prices the way the business enters them
+		if e.PricesExcludeTax {
+			f := false
+			includeTax = &f
+		}
+		var platformTax *int64
+		if e.Tax != 0 {
+			platformTax = &e.Tax
+		}
 		err = tx.QueryRow(ctx, `INSERT INTO restaurant_orders (store_id, business_id, number, type, channel, customer_name,
 			customer_phone, customer_address, note, connection_id, external_id, platform_order_id, online_status, payment_method,
-			platform_total, payload, created_at)
-			VALUES ($1, $2, $3, 'online', $4, $5, $6, $7, $8, $9, $10, $11, 'placed', $12, $13, $14, $15)
+			platform_total, payload, created_at, prices_include_tax, platform_charges, platform_discount, platform_tax)
+			VALUES ($1, $2, $3, 'online', $4, $5, $6, $7, $8, $9, $10, $11, 'placed', $12, $13, $14, $15, $16, $17, $18, $19)
 			ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING id`,
 			c.StoreID, c.BusinessID, number, platform, clip(e.CustomerName, 120), clip(e.CustomerPhone, 40),
 			clip(e.CustomerAddress, 500), note, c.ID, e.ExternalID, clip(e.PlatformOrderID, 100), clip(e.PaymentMethod, 40),
-			total, payload, placedAt).Scan(&id)
+			e.Total, payload, placedAt, includeTax, e.Charges, e.Discount, platformTax).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) { // the same order arrived twice at once
 			return tx.QueryRow(ctx, `SELECT id FROM restaurant_orders WHERE connection_id = $1 AND external_id = $2`, c.ID, e.ExternalID).Scan(&id)
 		}
@@ -185,9 +193,11 @@ func (s *Service) IngestOrder(ctx context.Context, c online.Conn, e online.Order
 			if name == "" {
 				name = "Item " + clip(l.ItemRef, 40)
 			}
+			// The line total wins when it is more than unit × quantity: it carries paid add-ons a provider may not have
+			// folded into the unit price.
 			unit := l.UnitPrice
-			if unit == 0 && milli > 0 {
-				unit = l.Total * 1000 / milli
+			if l.Total > qty.Amount(unit, milli) {
+				unit = (l.Total*1000 + milli/2) / milli
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO restaurant_order_lines (order_id, position, item_id, external_item_id, name, station,
 				quantity_milli, unit_price, tax_rate_bps, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -281,8 +291,9 @@ func (s *Service) moveOnline(ctx context.Context, tx pgx.Tx, storeID, orderID, c
 			return err
 		}
 	case onlineCompleted:
+		// The customer paid what the platform charged (lines + charges − discount), else our total.
 		var total int64
-		if err := tx.QueryRow(ctx, `SELECT total FROM restaurant_orders WHERE id = $1`, orderID).Scan(&total); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(platform_total, 0), total) FROM restaurant_orders WHERE id = $1`, orderID).Scan(&total); err != nil {
 			return err
 		}
 		if total > 0 {
@@ -295,7 +306,7 @@ func (s *Service) moveOnline(ctx context.Context, tx pgx.Tx, storeID, orderID, c
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE restaurant_orders SET status = 'paid', paid = total, closed_at = now() WHERE id = $1`, orderID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE restaurant_orders SET status = 'paid', paid = $2, closed_at = now() WHERE id = $1`, orderID, total); err != nil {
 			return err
 		}
 		// Anything still on the pass has gone with the rider.

@@ -154,7 +154,16 @@ export interface OnlineInfo {
   platformOrderId: string;
   status: OnlineStatus;
   paymentMethod: string;
+  /**
+   * What the platform charged the customer (lines + charges − discount, tax included). Completion records this as
+   * the "online" payment; it can differ from the order total (our lines) by the platform's charges and discounts.
+   */
   platformTotal: number | null;
+  /** Packaging, delivery… */
+  platformCharges: number;
+  /** Promotions. */
+  platformDiscount: number;
+  platformTax: number | null;
   rider: { status: string; name: string; phone: string };
 }
 
