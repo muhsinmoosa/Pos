@@ -27,6 +27,8 @@ export interface RecipeLine {
 export interface OutletStatus {
   /** Price here (outlet override, else menu price). */
   price: number;
+  /** This outlet's own price, or null for the menu price. Send it back with setOutletItem to keep it. */
+  priceOverride: number | null;
   /** Staff switch: off = "86'd" for now. */
   enabled: boolean;
   /** Portions the ingredients on hand allow; null = no recipe, stock not tracked. */

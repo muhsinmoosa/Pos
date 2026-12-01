@@ -28,7 +28,7 @@ type business
     define can_manage_stores: owner or admin
     define can_view: owner or admin or support from platform or admin from platform
 
-# A location of a business (shop, branch, hotel property). Modules add their roles (cashier, receptionist…) and
+# A location of a business (shop, branch, restaurant outlet). Modules add their roles (cashier, receptionist…) and
 # permissions with `extend type store`.
 #   manager — runs this location
 #   member  — anyone with any role here (written with the first role, removed with the last)

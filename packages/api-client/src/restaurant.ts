@@ -63,8 +63,8 @@ export class RestaurantClient {
   // Outlet menu
   /** Active dishes with this outlet's price and availability (item.outlet). */
   menu = (sid: string) => this.request<MenuItem[]>("GET", this.s(sid, "/menu"));
-  /** Switch a dish on/off at the outlet, or set its price here (null = menu price). Managers. */
-  setOutletItem = (sid: string, itemId: string, o: { enabled: boolean; priceOverride?: number | null }) =>
+  /** Switch a dish on/off at the outlet and set its price here (null = menu price; send the current one to keep it). Managers. */
+  setOutletItem = (sid: string, itemId: string, o: { enabled: boolean; priceOverride: number | null }) =>
     this.request<MenuItem>("PUT", this.s(sid, `/menu/${itemId}`), o);
 
   // Tables and floor
@@ -140,8 +140,13 @@ export class RestaurantClient {
     this.request<RestaurantDailyReport>("GET", this.s(sid, "/reports/daily", { date }));
 
   // Online ordering (Swiggy, Zomato…): 404 on servers without ONLINE_ORDERS_ENABLED.
+  /** details: what connecting to each provider needs. */
   onlineProviders = (sid: string) =>
-    this.request<{ providers: string[]; platforms: string[] }>("GET", this.s(sid, "/online/providers"));
+    this.request<{
+      providers: string[];
+      details: { name: string; credentialFields: string[]; needsLocationRef: boolean }[];
+      platforms: string[];
+    }>("GET", this.s(sid, "/online/providers"));
   onlineConnections = (sid: string) => this.request<OnlineConnection[]>("GET", this.s(sid, "/online/connections"));
   /** Owners/admins. The response carries webhookToken once (new connection or rotation): show it then. */
   saveOnlineConnection = (sid: string, provider: string, c: OnlineConnectionInput) =>

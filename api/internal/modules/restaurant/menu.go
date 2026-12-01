@@ -102,6 +102,8 @@ type Item struct {
 // OutletStatus is a dish at one outlet: its price there and whether it can be ordered now.
 type OutletStatus struct {
 	Price int64 `json:"price"`
+	// PriceOverride is this outlet's own price, or null when it uses the menu price.
+	PriceOverride *int64 `json:"priceOverride"`
 	// Switched on by staff (a dish "86'd" for the day is switched off).
 	Enabled bool `json:"enabled"`
 	// Portions the ingredients on hand allow; null when the dish has no recipe (stock not tracked).
@@ -385,7 +387,7 @@ func (s *Service) Items(ctx context.Context, userID, businessID string, activeOn
 }
 
 // outletMenuSQL: active dishes with the outlet's price, staff switch and portions left ($1 business, $2 store).
-const outletMenuSQL = `SELECT ` + itemCols + `, COALESCE(o.price_override, i.price), COALESCE(o.available, true),
+const outletMenuSQL = `SELECT ` + itemCols + `, COALESCE(o.price_override, i.price), o.price_override, COALESCE(o.available, true),
 	(SELECT min(GREATEST(COALESCE(st.quantity_milli, 0), 0) / r.quantity_milli) FROM restaurant_recipe_lines r
 		LEFT JOIN restaurant_ingredient_stock st ON st.store_id = $2 AND st.ingredient_id = r.ingredient_id
 		WHERE r.item_id = i.id)
@@ -396,7 +398,7 @@ const outletMenuSQL = `SELECT ` + itemCols + `, COALESCE(o.price_override, i.pri
 
 func scanOutletItem(row pgx.Row) (Item, error) {
 	var st OutletStatus
-	it, err := scanItem(row, &st.Price, &st.Enabled, &st.PortionsLeft)
+	it, err := scanItem(row, &st.Price, &st.PriceOverride, &st.Enabled, &st.PortionsLeft)
 	st.Available = st.Enabled && (st.PortionsLeft == nil || *st.PortionsLeft > 0)
 	it.Outlet = &st
 	return it, err
@@ -433,6 +435,7 @@ func (s *Service) outletMenu(ctx context.Context, q querier, storeID string, ids
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Item, error) { return scanOutletItem(r) })
 }
 
+// OutletInput sets both fields: send the current priceOverride (from OutletStatus) to keep it.
 type OutletInput struct {
 	Enabled       bool   `json:"enabled"`
 	PriceOverride *int64 `json:"priceOverride"` // null = the menu price

@@ -1,7 +1,8 @@
 # @pos/desktop — POS desktop & web app
 
 One app for every kind of business on the platform: the core (sign-in, businesses, locations, staff, plans) plus
-industry modules — `retail` (supermarket/grocery till) and `hotel` (front desk ERP) today. A business turns modules
+industry modules — `retail` (supermarket/grocery till) and `restaurant` (restaurants, called "hotels" in South Asia:
+tables, KOT, kitchen display, bills, recipes, Swiggy/Zomato) today. A business turns modules
 on (`business.modules`); the app shows only the screens of those modules that the user's roles allow.
 
 Electron + Vite + React 18 + TypeScript. The same renderer runs inside Electron (Windows, macOS, Linux)
@@ -102,6 +103,12 @@ Both implementations sit behind `src/auth` (`AuthProvider` interface: `init`, `s
 `↑/↓` select line · `+/−` change quantity · `Del` remove line · `F9` pay · `Esc` clear search, then cart ·
 in Pay: `Alt+1..4` method, `Enter` complete.
 
+## Keyboard (restaurant order screen)
+
+`F2` focus the dish box · short code + `Enter` adds a dish (`CB`), `qty*code` adds several (`2*CB`); a name search
+picks the highlighted dish (`↑/↓`) · `F8` send KOT · `F9` bill · `Esc` clear the dish box · in Pay: `Alt+1..4` method,
+`Enter` take the payment.
+
 ## Modules and roles
 
 `src/modules/registry.ts` lists the app modules (`MODULES`). Each is an `AppModule` (`src/modules/types.ts`):
@@ -109,9 +116,9 @@ in Pay: `Alt+1..4` method, `Enter` complete.
 | Field | Purpose |
 | --- | --- |
 | `id`, `name` | Server module id (as in `business.modules`) and the sidebar group heading. |
-| `location` | What a store is called (`store`, `property`); the shell uses it when all turned-on modules agree. |
+| `location` | What a store is called (`store`, `outlet`); the shell uses it when all turned-on modules agree. |
 | `pages` | Routes: `path`, `element`, optional `nav: { label, icon }`, and access (`roles`, `adminOnly`). |
-| `settings` | Optional extra Settings tab (owners/admins), e.g. the hotel's room types. |
+| `settings` | Optional extra Settings tab (owners/admins) while the module is on. |
 | `onboarding` | Choice card (title, icon, blurb) in onboarding and Settings → Modules. |
 | `TopbarStatus`, `signOutWarning` | Optional top-bar widget and sign-out check (retail: sales outbox). |
 
@@ -127,13 +134,17 @@ module-specific: it builds routes and nav with `visiblePages(business.modules, c
 | retail | Register, Sales | cashier, manager, owner/admin |
 | retail | Inventory, Reports | manager, owner/admin |
 | retail | Products | owner/admin |
-| hotel | Front desk, Reservations, Guests | receptionist, manager, owner/admin |
-| hotel | Housekeeping | housekeeper, receptionist, manager, owner/admin |
-| hotel | Rooms & rates, Night audit | manager, owner/admin (room types/rates: owner/admin edit) |
+| restaurant | Floor, Orders, Online orders (+ the order screen) | waiter, biller, manager, owner/admin |
+| restaurant | Kitchen display | kitchen, manager, owner/admin |
+| restaurant | Stock (ingredients, dish availability, tables), Reports, Online settings | manager, owner/admin (online connections: owner/admin) |
+| restaurant | Menu & recipes (dishes, categories, ingredients) | owner/admin |
+
+Inside the restaurant screens the server's finer rules are mirrored (`useOutlet().perm`): only billers and managers
+take payments, give discounts and reopen bills; only managers void items already sent to the kitchen and cancel orders.
 
 Role names, role descriptions and plan-limit names come from `GET /public/modules` (`src/lib/moduleCatalog.ts`,
 cached for offline start-up). Plan limits are maps keyed by limit key (`stores`, `retail.active_products`,
-`hotel.rooms`); `UsageBadge` / `LimitNotice` / `UpgradeNotice` (`components/Notices.tsx`) take any key.
+`restaurant.menu_items`); `UsageBadge` / `LimitNotice` / `UpgradeNotice` (`components/Notices.tsx`) take any key.
 
 ### Adding a module
 
@@ -172,6 +183,7 @@ src/components/  shell (Layout), modal, notices (errors, plan limits), pager, re
 src/pages/       core screens: Settings (locations, staff, business, modules, plan), Onboarding, SignIn
 src/modules/     registry.ts, types.ts and one folder per module:
   retail/        Register, Pay, Products, Inventory, Sales, Reports, offline catalog cache, sales outbox
-  hotel/         Front desk board, Reservations (+ new booking, reservation drawer with folio), Guests,
-                 Housekeeping, Rooms & rates, Night audit & report, folio printing
+  restaurant/    Floor (tables by area), order screen (menu + short codes, KOT groups, bill with GST by rate, split
+                 payments), Kitchen display, Orders, Online orders board + Online settings (Swiggy/Zomato), Menu &
+                 recipes (food cost), Stock (ingredients, dish switches, tables), daily report; bill/KOT printing
 ```

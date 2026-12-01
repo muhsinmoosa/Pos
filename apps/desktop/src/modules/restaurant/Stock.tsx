@@ -249,8 +249,8 @@ function MovementsDialog({ line, onClose }: { line: StockLine; onClose: () => vo
 
 // ---------- Dish availability ----------
 
-/** The outlet price override, if any: the outlet answer only carries the price in force. */
-const overrideOf = (it: MenuItem) => (it.outlet && it.outlet.price !== it.price ? it.outlet.price : null);
+// The outlet's own price (null = the menu price), as the server reports it.
+const overrideOf = (it: MenuItem) => it.outlet?.priceOverride ?? null;
 
 function DishAvailability() {
   const { sid, bid, m } = useOutlet();

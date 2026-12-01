@@ -40,8 +40,18 @@ func (h *Handlers) Register(r module.Routes) {
 	uid := func(c *gin.Context) string { return auth.UserFrom(c).ID }
 	s := r.Store
 
+	// providers: names; details: what connecting to each needs (credential fields, the outlet's ID there).
 	s.GET("/online/providers", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"providers": h.svc.ProviderNames(), "platforms": Platforms})
+		details := []gin.H{}
+		for _, name := range h.svc.ProviderNames() {
+			p := h.svc.providers[name]
+			fields := p.CredentialFields()
+			if fields == nil {
+				fields = []string{}
+			}
+			details = append(details, gin.H{"name": name, "credentialFields": fields, "needsLocationRef": p.NeedsLocationRef()})
+		}
+		c.JSON(http.StatusOK, gin.H{"providers": h.svc.ProviderNames(), "details": details, "platforms": Platforms})
 	})
 	s.GET("/online/connections", func(c *gin.Context) {
 		list, err := h.svc.Connections(c.Request.Context(), uid(c), c.Param("sid"))

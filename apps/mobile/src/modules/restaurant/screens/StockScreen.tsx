@@ -250,7 +250,8 @@ function Dishes({ sid, businessId }: { sid: string; businessId: string }) {
   const toggle = async (item: MenuItem, enabled: boolean) => {
     setSaving(item.id);
     try {
-      const updated = await api.restaurant.setOutletItem(sid, item.id, { enabled });
+      // Send the current outlet price back, or it would reset to the menu price.
+      const updated = await api.restaurant.setOutletItem(sid, item.id, { enabled, priceOverride: item.outlet?.priceOverride ?? null });
       setItems((cur) => (cur ?? []).map((x) => (x.id === item.id ? updated : x)));
     } catch (e) {
       showError(e, "Could not change");
