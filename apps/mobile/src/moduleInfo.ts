@@ -13,15 +13,16 @@ const listeners = new Set<() => void>();
 const fallbackLimitNames: Record<string, string> = {
   stores: "Locations",
   "retail.active_products": "Active products",
-  "hotel.rooms": "Rooms",
+  "restaurant.menu_items": "Active dishes",
 };
 const fallbackRoleNames: Record<string, string> = {
   owner: "Owner",
   admin: "Admin",
   manager: "Manager",
   cashier: "Cashier",
-  receptionist: "Receptionist",
-  housekeeper: "Housekeeper",
+  waiter: "Waiter",
+  kitchen: "Kitchen",
+  biller: "Billing counter",
 };
 
 export function loadModuleInfo(force = false): Promise<ModuleInfo[] | null> {

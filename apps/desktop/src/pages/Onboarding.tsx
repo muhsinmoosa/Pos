@@ -54,7 +54,7 @@ export function OnboardingPage() {
       >
         <h1>Set up your business</h1>
         <h3>What kind of business?</h3>
-        <p className="muted small">Pick one or more — a hotel with a gift shop can use both. You can change this later in Settings.</p>
+        <p className="muted small">Pick one or more — a restaurant with a packaged-goods counter can use both. You can change this later in Settings.</p>
         <div className="module-choices">
           {choices.map((m) => {
             const app = moduleById(m.id)!;

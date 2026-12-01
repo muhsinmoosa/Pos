@@ -15,7 +15,7 @@ export interface Access {
 }
 
 export interface ModulePage extends Access {
-  /** Route path under the app root without a leading slash, e.g. "register" or "hotel/front-desk". May contain "/*". */
+  /** Route path under the app root without a leading slash, e.g. "register" or "restaurant/floor". May contain "/*". */
   path: string;
   element: ReactElement;
   /** Shown in the sidebar when set. Pages without nav (details) are still guarded by the same access. */
@@ -26,7 +26,7 @@ export interface AppModule {
   /** Server module id (business.modules). */
   id: string;
   name: string;
-  /** What a location is called in this module ("store", "property"). The shell uses it when all modules agree. */
+  /** What a location is called in this module ("store", "outlet"). The shell uses it when all modules agree. */
   location?: { one: string; many: string };
   pages: ModulePage[];
   /** Extra tab in Settings (owners/admins) while the module is on. */

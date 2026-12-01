@@ -2,10 +2,10 @@
 // unit-tested with plain node.
 
 /** "core" is always on; other ids match the server's module ids (Business.modules). */
-export type AppModuleId = "core" | "retail" | "hotel" | (string & {});
+export type AppModuleId = "core" | "retail" | "restaurant" | (string & {});
 
 /** Business roles (owner/admin) see every tab of an enabled module; these are store roles. */
-export type AnyRole = "owner" | "admin" | "manager" | "cashier" | "receptionist" | "housekeeper" | (string & {});
+export type AnyRole = "owner" | "admin" | "manager" | "cashier" | "waiter" | "kitchen" | "biller" | (string & {});
 
 export interface TabDef {
   /**
@@ -26,7 +26,7 @@ export interface AppModule {
   id: AppModuleId;
   /** Short label for the module (Settings → Modules, onboarding). */
   name: string;
-  /** What onboarding calls it ("Shop", "Hotel"). Core has none. */
+  /** What onboarding calls it ("Shop", "Restaurant / Hotel"). Core has none. */
   kind?: string;
   /** One line for onboarding. */
   blurb?: string;

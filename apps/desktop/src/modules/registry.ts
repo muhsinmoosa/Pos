@@ -1,5 +1,5 @@
 import type { Permissions } from "../lib/session";
-import { hotelModule } from "./hotel";
+import { restaurantModule } from "./restaurant";
 import { retailModule } from "./retail";
 import type { Access, AppModule, ModulePage } from "./types";
 
@@ -7,7 +7,7 @@ import type { Access, AppModule, ModulePage } from "./types";
  * Every industry module this app knows, in sidebar order. Adding one (e.g. clothing) = a folder under src/modules/
  * exporting an AppModule + one line here. The shell (App, Layout, Settings, Onboarding) only reads this list.
  */
-export const MODULES: AppModule[] = [retailModule, hotelModule];
+export const MODULES: AppModule[] = [retailModule, restaurantModule];
 
 export const moduleById = (id: string) => MODULES.find((m) => m.id === id);
 
@@ -31,7 +31,7 @@ export function visiblePages(enabled: readonly string[], can: Permissions): Visi
   return activeModules(enabled).flatMap((m) => m.pages.filter((p) => canAccess(p, can)).map((p) => ({ ...p, module: m })));
 }
 
-/** "store"/"property" when every turned-on module agrees, else "location". */
+/** "store"/"outlet" when every turned-on module agrees, else "location". */
 export function locationWord(enabled: readonly string[], plural = false): string {
   const words = new Set(activeModules(enabled).map((m) => (plural ? m.location?.many : m.location?.one) ?? ""));
   const [only] = [...words];

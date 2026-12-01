@@ -29,7 +29,7 @@ export function limitUsage(business: Business, key: LimitKey) {
   return { used, max, atLimit: max != null && used >= max };
 }
 
-/** "Rooms 7 / 10" — any plan limit; turns amber near and red at the limit. */
+/** "Active menu items 7 / 100" — any plan limit; turns amber near and red at the limit. */
 export function UsageBadge({ business, limit }: { business: Business; limit: LimitKey }) {
   const mods = useModuleCatalog();
   const { used, max } = limitUsage(business, limit);

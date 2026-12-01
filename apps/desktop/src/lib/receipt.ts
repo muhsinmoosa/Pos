@@ -108,7 +108,7 @@ export async function printReceipt(r: ReceiptData, opts?: { silent?: boolean }):
   return printHtml(receiptHtml(r), opts);
 }
 
-/** Prints a self-contained HTML document (receipt, guest folio…) on the receipt/default printer. */
+/** Prints a self-contained HTML document (receipt, restaurant bill, kitchen ticket…) on the receipt/default printer. */
 export async function printHtml(html: string, opts?: { silent?: boolean }): Promise<void> {
   if (window.pos) {
     const res = await window.pos.printReceipt(html, { silent: opts?.silent ?? true });

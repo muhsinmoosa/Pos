@@ -27,14 +27,15 @@ export const FALLBACK_MODULES: ModuleInfo[] = [
     limits: [{ key: "retail.active_products", name: "Active products" }],
   },
   {
-    id: "hotel",
-    name: "Hotel",
-    description: "Hotels and guest houses",
+    id: "restaurant",
+    name: "Restaurant",
+    description: "Restaurants and hotels: menu and recipes, tables, KOT and kitchen display, bills, ingredient stock, Swiggy and Zomato orders",
     roles: [
-      { id: "receptionist", name: "Receptionist", description: "Front desk: reservations, check-in/out, guest bills", elevated: false },
-      { id: "housekeeper", name: "Housekeeper", description: "Sees the room board and updates cleaning status", elevated: false },
+      { id: "waiter", name: "Waiter", description: "Takes orders at tables and sends them to the kitchen", elevated: false },
+      { id: "kitchen", name: "Kitchen", description: "Sees kitchen tickets and marks them preparing and ready", elevated: false },
+      { id: "biller", name: "Billing", description: "Takes orders, prints bills and takes payments", elevated: false },
     ],
-    limits: [{ key: "hotel.rooms", name: "Rooms" }],
+    limits: [{ key: "restaurant.menu_items", name: "Active menu items" }],
   },
 ];
 
@@ -57,7 +58,7 @@ export function useModuleCatalog(): ModuleInfo[] {
   return q.data ?? current;
 }
 
-/** Display name of a plan limit ("hotel.rooms" → "Rooms"). Works outside React (error messages). */
+/** Display name of a plan limit ("restaurant.menu_items" → "Active menu items"). Works outside React (error messages). */
 export function limitName(key: string, mods: ModuleInfo[] = current): string {
   for (const m of mods) {
     const l = m.limits?.find((x) => x.key === key);

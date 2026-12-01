@@ -1,6 +1,6 @@
 // The app's module registry: which modules exist, their tabs, and who sees them.
 // Pure (no React Native imports), so it can be unit-tested with node. See README "Adding a module".
-import { hotelModule } from "./hotel/module";
+import { restaurantModule } from "./restaurant/module";
 import { retailModule } from "./retail/module";
 import type { AnyRole, AppModule, AppModuleId, TabDef } from "./types";
 
@@ -14,7 +14,7 @@ export const coreModule: AppModule = {
 };
 
 /** Industry modules, in tab-bar order. Add a new module here (and its route files under app/(main)/). */
-export const modules: readonly AppModule[] = [retailModule, hotelModule];
+export const modules: readonly AppModule[] = [retailModule, restaurantModule];
 
 /** Every module including core (core last, so Settings is the last tab). */
 export const allModules: readonly AppModule[] = [...modules, coreModule];
@@ -49,16 +49,27 @@ export function isEnabled(id: AppModuleId, enabled: readonly string[]): boolean 
   return id === "core" || enabled.includes(id);
 }
 
-/** The tabs to show, in order: modules that are on for the business and tabs the user's roles allow. */
-export function visibleTabs(enabled: readonly string[], roles: readonly AnyRole[]): TabDef[] {
+/**
+ * The tabs to show, in order: modules that are on for the business and tabs the user's roles allow.
+ * `unavailable`: tab names the server turned out not to offer (e.g. "online" when online ordering is off there).
+ */
+export function visibleTabs(
+  enabled: readonly string[],
+  roles: readonly AnyRole[],
+  unavailable: ReadonlySet<string> = new Set(),
+): TabDef[] {
   return allModules
     .filter((m) => isEnabled(m.id, enabled))
-    .flatMap((m) => m.tabs.filter((t) => canSeeTab(t, roles)));
+    .flatMap((m) => m.tabs.filter((t) => canSeeTab(t, roles) && !unavailable.has(t.name)));
 }
 
 /** Route names of tabs that must be hidden (href: null). */
-export function hiddenTabNames(enabled: readonly string[], roles: readonly AnyRole[]): Set<string> {
-  const shown = new Set(visibleTabs(enabled, roles).map((t) => t.name));
+export function hiddenTabNames(
+  enabled: readonly string[],
+  roles: readonly AnyRole[],
+  unavailable: ReadonlySet<string> = new Set(),
+): Set<string> {
+  const shown = new Set(visibleTabs(enabled, roles, unavailable).map((t) => t.name));
   return new Set(allTabs().map((x) => x.tab.name).filter((n) => !shown.has(n)));
 }
 

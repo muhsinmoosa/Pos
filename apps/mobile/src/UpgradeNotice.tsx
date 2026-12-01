@@ -5,7 +5,7 @@ import { limitName, planName } from "./moduleInfo";
 import { Badge, Button, s } from "./ui";
 import { colors, radius, space } from "./theme";
 
-/** Usage vs the plan limit for one limit key ("stores", "retail.active_products", "hotel.rooms"…). Nothing when unlimited. */
+/** Usage vs the plan limit for one limit key ("stores", "retail.active_products", "restaurant.menu_items"…). Nothing when unlimited. */
 export function UsageBadge({ business, limit }: { business: Business | null; limit: LimitKey }) {
   if (!business) return null;
   const max = business.limits?.[limit];

@@ -2,6 +2,7 @@ import { Text, type ColorValue } from "react-native";
 import { Tabs } from "expo-router";
 import { useSession } from "../../src/session";
 import { allTabs, visibleTabs } from "../../src/modules/registry";
+import { useUnavailableTabs } from "../../src/modules/availability";
 import { HeaderRight } from "../../src/HeaderRight";
 import { colors } from "../../src/theme";
 
@@ -12,13 +13,15 @@ const icon = (glyph: string) =>
 
 /**
  * Tabs come from the module registry (src/modules/registry.ts): every module's tab routes are declared, and the
- * ones not on for this business or not allowed for the user's roles get `href: null` (hidden).
+ * ones not on for this business, not allowed for the user's roles or not offered by the server get `href: null` (hidden).
  */
 export default function MainTabs() {
   const { roles, store, enabledModules } = useSession();
+  // Tabs this server doesn't offer (e.g. online ordering off).
+  const unavailable = useUnavailableTabs(store?.id, enabledModules);
   // While signing out / switching away, the guard unmounts us; render nothing meanwhile.
   if (!store) return null;
-  const shown = new Set(visibleTabs(enabledModules, roles).map((t) => t.name));
+  const shown = new Set(visibleTabs(enabledModules, roles, unavailable).map((t) => t.name));
   const many = shown.size > 5;
   return (
     <Tabs

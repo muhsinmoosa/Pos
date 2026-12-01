@@ -2,7 +2,7 @@
   "name": "@pos/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "POS desktop app (Electron) and web app: retail tills, hotel front desk and more modules.",
+  "description": "POS desktop app (Electron) and web app: retail tills, restaurants (tables, KOT, kitchen display) and more modules.",
   "author": "POS",
   "main": "dist/electron/main.js",
   "scripts": {
