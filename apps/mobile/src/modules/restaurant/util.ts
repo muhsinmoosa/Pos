@@ -99,11 +99,23 @@ export function usePolling(fn: () => Promise<void> | void, ms: number): () => vo
   const ref = useRef(fn);
   ref.current = fn;
   const busy = useRef(false);
+  const again = useRef(false);
   const tick = useCallback(async () => {
-    if (busy.current) return;
+    // One request at a time; a call meanwhile runs once more afterwards (e.g. filters changed).
+    if (busy.current) {
+      again.current = true;
+      return;
+    }
     busy.current = true;
     try {
-      await ref.current();
+      do {
+        again.current = false;
+        try {
+          await ref.current();
+        } catch {
+          // The screen shows its own errors.
+        }
+      } while (again.current);
     } finally {
       busy.current = false;
     }
