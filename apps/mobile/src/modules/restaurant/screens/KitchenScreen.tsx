@@ -156,7 +156,7 @@ export function KitchenScreen() {
             {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
           </View>
         }
-        ListEmptyComponent={kots ? <Empty text="No tickets. New KOTs appear here by themselves." /> : null}
+        ListEmptyComponent={kots ? <Empty text="No tickets. New KOTs appear here by themselves." /> : undefined}
       />
     </View>
   );

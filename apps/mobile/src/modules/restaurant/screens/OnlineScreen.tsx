@@ -125,6 +125,13 @@ export function OnlineScreen() {
           <Muted>{on.paymentMethod ? `Payment: ${on.paymentMethod}` : ""}</Muted>
           <Text style={[s.body, { fontWeight: "700" }]}>{m(on.platformTotal ?? o.total)}</Text>
         </Row>
+        {on.platformCharges || on.platformDiscount ? (
+          <Muted>
+            {[on.platformCharges ? `Charges ${m(on.platformCharges)}` : "", on.platformDiscount ? `Platform discount −${m(on.platformDiscount)}` : ""]
+              .filter(Boolean)
+              .join(" · ")}
+          </Muted>
+        ) : null}
         {o.customer?.name || o.customer?.phone ? (
           <Muted>
             Customer: {[o.customer.name, o.customer.phone].filter(Boolean).join(" · ")}
@@ -172,8 +179,8 @@ export function OnlineScreen() {
             }}
           />
         }
-        ListHeaderComponent={error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
-        ListEmptyComponent={orders ? <Empty text="No online orders right now. New Swiggy / Zomato orders appear here by themselves." /> : null}
+        ListHeaderComponent={error ? <Text style={{ color: colors.danger }}>{error}</Text> : undefined}
+        ListEmptyComponent={orders ? <Empty text="No online orders right now. New Swiggy / Zomato orders appear here by themselves." /> : undefined}
       />
       <Prompt
         visible={!!rejecting}

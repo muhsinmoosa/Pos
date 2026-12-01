@@ -36,6 +36,7 @@ function RootStack() {
       <Stack.Protected guard={ready && hasStores && !!store}>
         <Stack.Screen name="(main)" options={{ headerShown: false }} />
         <Stack.Screen name="receipt" options={{ title: "Receipt", presentation: "modal" }} />
+        <Stack.Screen name="restaurant-order/[id]" options={{ title: "Order" }} />
       </Stack.Protected>
       <Stack.Protected guard={ready && hasStores}>
         <Stack.Screen name="stores" options={{ title: "Choose store" }} />

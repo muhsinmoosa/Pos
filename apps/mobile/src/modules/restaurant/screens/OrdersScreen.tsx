@@ -125,7 +125,7 @@ export function OrdersScreen() {
           {orders && total > orders.length ? <Muted>Showing {orders.length} of {total}.</Muted> : null}
         </View>
       }
-      ListEmptyComponent={orders ? <Empty text={show === "running" ? "No running orders." : "None today."} /> : null}
+      ListEmptyComponent={orders ? <Empty text={show === "running" ? "No running orders." : "None today."} /> : undefined}
     />
   );
 

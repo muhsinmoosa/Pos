@@ -5,8 +5,10 @@ is **modular**: a core (sign-in, businesses, locations, staff, plan, modules on/
 module, shown only when the module is on for the business and the user's roles allow it:
 
 - **retail** — register with camera barcode scanning, offline sales queue, products, inventory, sales/refunds, daily report
-- **hotel** (mobile subset) — housekeeping board, front desk (arrivals / in house / departures, reservation detail with
-  folio, check-in/out, charges, payments, refunds), new booking, daily report + night audit, rooms
+- **restaurant** ("Restaurant / Hotel" — a hotel in the South Asian sense, an eatery) — tables (floor by area, guests,
+  takeaway / delivery), order screen (menu with veg/non-veg marks and availability, notes, send KOTs, bill with
+  discount, split payments with change, void, move table, cancel), kitchen display (KOTs by station, age timers),
+  Swiggy/Zomato orders, ingredient stock + dish on/off, day report. Menu and recipe editing is desktop-only.
 
 This is a **standalone npm project** (it is deliberately *not* part of the root npm workspace,
 so its React / React Native versions never clash with the Electron app). It uses the shared
@@ -102,16 +104,18 @@ app/                          expo-router routes (thin files; screens live in sr
   (main)/index.tsx            redirects to the user's first visible tab
   (main)/settings.tsx         core: plan limits, modules on/off, locations, staff (several roles each)
   (main)/register.tsx, sales/, products/, inventory.tsx, reports.tsx      → src/modules/retail/screens
-  (main)/frontdesk/, housekeeping.tsx, hotel/                              → src/modules/hotel/screens
+  (main)/tables, orders, online, kitchen, stock, restaurant-report .tsx   → src/modules/restaurant/screens
+  restaurant-order/[id].tsx   → restaurant OrderScreen (full-screen order on phones; tablets show it as a pane)
 src/
   modules/registry.ts         the module registry (pure TS, unit-tested in test/registry.test.ts)
   modules/types.ts            AppModule / TabDef
   modules/services.ts         per-module background work (retail: offline sales outbox)
   modules/retail/             module.ts (tabs + roles), screens/, outbox, catalogCache, cart, receipt, PaySheet
-  modules/hotel/              module.ts, screens/, FolioSheet, RoomPicker, util (property dates, labels)
+  modules/restaurant/         module.ts, screens/, OrderView (order + menu), components (sheets), menu cache, util (polling, labels)
+  modules/availability.ts     tabs the server doesn't offer (404), e.g. Online when online ordering is off
   moduleInfo.ts               GET /public/modules, cached: limit names, role names/descriptions
   auth.ts                     Hydra PKCE, token storage/refresh
-  api.ts                      PosClient instance (core calls on api, modules on api.retail / api.hotel)
+  api.ts                      PosClient instance (core calls on api, modules on api.retail / api.restaurant)
   session.tsx                 /me, current location/business, the user's roles there, enabled modules
   roles.ts                    hasRole / rolesOf helpers
   ui.tsx, theme.ts, format.ts, errors.ts, Prompt.tsx, Scanner.tsx, UpgradeNotice.tsx   shared building blocks
@@ -119,22 +123,32 @@ src/
 
 ## Modules, tabs and roles
 
-`src/modules/registry.ts` lists the modules (`retail`, `hotel`, plus `core` for Settings). Each module declares its
+`src/modules/registry.ts` lists the modules (`retail`, `restaurant`, plus `core` for Settings). Each module declares its
 tabs: the route name under `app/(main)/`, title, icon, and the **store roles** that see it. The tab layout declares
 every tab of every module and hides (`href: null`) those whose module is off for the business (`business.modules`)
-or that none of the user's roles allow. Business owners/admins see every tab of every enabled module. Roles are a
-union: someone who is both housekeeper and cashier gets Housekeeping + Register + Sales.
+or that none of the user's roles allow, or that the server doesn't offer (`src/modules/availability.ts`: Online is
+hidden when the server answers 404 because online ordering is off). Business owners/admins see every tab of every
+enabled module. Roles are a union: someone who is both waiter and cashier gets Register + Sales + Tables + Orders.
 
 | Role | Tabs |
 | --- | --- |
 | owner / admin (business) | everything of the enabled modules + Settings |
-| manager | everything in the store (not the business-wide product catalog) + Settings |
+| manager | everything in the store (not the business-wide product catalog; incl. Stock and Day report) + Settings |
 | cashier | Register, Sales |
-| receptionist | Front desk, Housekeeping |
-| housekeeper | Housekeeping |
+| waiter | Tables, Orders |
+| biller (billing counter) | Tables, Orders, Online |
+| kitchen | Kitchen |
 
 The server still checks every call (OpenFGA); hiding tabs is only for a clean app. Screens can check
-`hasRole(roles, "manager")` (e.g. refunds).
+`hasRole(roles, "manager")` (e.g. refunds, voiding sent dishes, cancelling orders; bill discounts need biller or manager).
+
+### Restaurant on the device
+
+- Tables refresh every 10 s, Orders every 10 s, Kitchen and Online every 5 s (only while the screen is focused and the
+  app is in the foreground). The kitchen screen keeps the display awake (`expo-keep-awake`) and vibrates on new
+  tickets; Online vibrates on new orders.
+- Dishes tapped on the order screen are saved to the order after a short pause, on Send, and when leaving the screen;
+  the server computes prices and totals. Restaurant screens need a connection (no offline queue).
 
 ## Adding a module
 

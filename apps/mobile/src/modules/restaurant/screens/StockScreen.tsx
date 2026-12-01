@@ -1,0 +1,323 @@
+// Stock (managers): ingredient stock at this outlet (low filter, adjust: purchase / count / waste / correction,
+// reorder level, recent movements) and dish availability switches (the menu itself is edited on the desktop app).
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { FlatList, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, Switch, Text, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import type { IngredientMovement, MenuItem, StockLine, StockReason } from "@pos/api-client";
+import { api } from "../../../api";
+import { useStore } from "../../../session";
+import { errorMessage, showError } from "../../../errors";
+import { formatDateTime, formatMoney, formatQty, parseQty } from "../../../format";
+import { Badge, Button, Chips, Empty, Field, H2, Muted, Row, s } from "../../../ui";
+import { colors, space } from "../../../theme";
+import { FoodDot } from "../components";
+import { loadMenu, outletPrice } from "../menu";
+import { usePolling } from "../util";
+
+const REASONS: StockReason[] = ["purchase", "count", "waste", "correction"];
+const reasonHelp: Record<StockReason, string> = {
+  purchase: "Delivered from a supplier — quantity is added.",
+  count: "Physical count — stock is set to what you counted.",
+  waste: "Spoilt, spilt or thrown away — quantity is removed.",
+  correction: "Fix a mistake — enter a positive or negative change.",
+};
+const movementLabel: Record<IngredientMovement["reason"], string> = {
+  purchase: "Purchase",
+  count: "Count",
+  waste: "Waste",
+  correction: "Correction",
+  kot: "Used (KOT)",
+  kot_cancelled: "Returned (cancelled KOT)",
+};
+
+type Section = "ingredients" | "dishes";
+
+export function StockScreen() {
+  const { store } = useStore();
+  const sid = store.id;
+  const [tab, setTab] = useState<Section>("ingredients");
+  return (
+    <View style={s.screen}>
+      <View style={{ padding: space.md, paddingBottom: 0 }}>
+        <Chips options={["ingredients", "dishes"] as const} value={tab} onChange={setTab} labels={{ ingredients: "Ingredients", dishes: "Dishes" }} />
+      </View>
+      {tab === "ingredients" ? <Ingredients sid={sid} /> : <Dishes sid={sid} businessId={store.businessId} />}
+    </View>
+  );
+}
+
+function Ingredients({ sid }: { sid: string }) {
+  const { currency } = useStore();
+  const [low, setLow] = useState(false);
+  const [q, setQ] = useState("");
+  const [lines, setLines] = useState<StockLine[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [adjusting, setAdjusting] = useState<StockLine | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setLines(await api.restaurant.stock(sid, low || undefined));
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [sid, low]);
+  const refresh = usePolling(load, 60000);
+  useEffect(() => {
+    refresh();
+  }, [load, refresh]);
+
+  const shown = useMemo(() => {
+    const n = q.trim().toLowerCase();
+    return (lines ?? []).filter((l) => !n || l.ingredient.name.toLowerCase().includes(n));
+  }, [lines, q]);
+
+  return (
+    <>
+      <FlatList
+        data={shown}
+        keyExtractor={(l) => l.ingredient.id}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await load();
+              setRefreshing(false);
+            }}
+          />
+        }
+        ListHeaderComponent={
+          <View style={{ padding: space.md, gap: space.sm }}>
+            <TextInput value={q} onChangeText={setQ} placeholder="Search ingredients" placeholderTextColor={colors.muted} style={s.input} />
+            <Chips options={["all", "low"] as const} value={low ? "low" : "all"} onChange={(v) => setLow(v === "low")} labels={{ all: "All", low: "Low stock" }} />
+            {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
+          </View>
+        }
+        ListEmptyComponent={lines ? <Empty text={low ? "Nothing is low." : "No ingredients yet. Owners add them with recipes on the desktop app."} /> : undefined}
+        renderItem={({ item: l }) => (
+          <View style={s.listItem}>
+            <Row style={{ justifyContent: "space-between" }}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.body}>{l.ingredient.name}</Text>
+                <Muted>
+                  Reorder at {formatQty(l.reorderLevel, l.ingredient.unit)} · {formatMoney(l.ingredient.cost, currency)}/{l.ingredient.unit}
+                </Muted>
+              </View>
+              <View style={{ alignItems: "flex-end", gap: 2 }}>
+                <Text style={[s.body, { fontWeight: "700" }, l.low && { color: colors.danger }]}>{formatQty(l.quantity, l.ingredient.unit)}</Text>
+                {l.low ? <Badge text="Low" tone="danger" /> : null}
+              </View>
+              <Button title="Adjust" variant="secondary" onPress={() => setAdjusting(l)} />
+            </Row>
+          </View>
+        )}
+      />
+      <AdjustSheet
+        sid={sid}
+        line={adjusting}
+        onClose={() => setAdjusting(null)}
+        onSaved={(updated) => {
+          setLines((cur) => (cur ?? []).map((x) => (x.ingredient.id === updated.ingredient.id ? updated : x)));
+          setAdjusting(null);
+        }}
+      />
+    </>
+  );
+}
+
+function AdjustSheet({ sid, line, onClose, onSaved }: { sid: string; line: StockLine | null; onClose: () => void; onSaved: (l: StockLine) => void }) {
+  const [reason, setReason] = useState<StockReason>("purchase");
+  const [qty, setQty] = useState("");
+  const [note, setNote] = useState("");
+  const [reorder, setReorder] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [moves, setMoves] = useState<IngredientMovement[] | null>(null);
+
+  useEffect(() => {
+    if (!line) return;
+    setReason("purchase");
+    setQty("");
+    setNote("");
+    setReorder(String(line.reorderLevel));
+    setMoves(null);
+    api.restaurant.movements(sid, line.ingredient.id).then(setMoves, () => setMoves([]));
+  }, [line, sid]);
+
+  if (!line) return null;
+  const unit = line.ingredient.unit;
+  const n = parseQty(qty);
+  const r = parseQty(reorder);
+  const reorderChanged = reorder.trim() !== "" && Number.isFinite(r) && r >= 0 && r !== line.reorderLevel;
+  const qtyValid = qty.trim() !== "" && Number.isFinite(n) && (reason === "correction" ? n !== 0 : reason === "count" ? n >= 0 : n > 0);
+  const preview = !qtyValid
+    ? null
+    : reason === "count"
+      ? n
+      : reason === "waste"
+        ? line.quantity - n
+        : line.quantity + n;
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const body: Parameters<typeof api.restaurant.adjustStock>[1] = { ingredientId: line.ingredient.id };
+      if (qtyValid) {
+        body.reason = reason;
+        if (reason === "count") body.setTo = n;
+        else body.change = reason === "waste" ? -Math.abs(n) : reason === "purchase" ? Math.abs(n) : n;
+        if (note.trim()) body.note = note.trim();
+      }
+      if (reorderChanged) body.reorderLevel = r;
+      onSaved(await api.restaurant.adjustStock(sid, body));
+    } catch (e) {
+      showError(e, "Could not save");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose} supportedOrientations={["portrait", "landscape"]}>
+      <SafeAreaView style={s.sheet}>
+        <View style={s.sheetHeader}>
+          <H2>{line.ingredient.name}</H2>
+          <Button title="Close" variant="ghost" onPress={onClose} />
+        </View>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={[s.content, { maxWidth: 640, width: "100%", alignSelf: "center" }]} keyboardShouldPersistTaps="handled">
+            <Text style={s.body}>
+              On hand: <Text style={{ fontWeight: "700" }}>{formatQty(line.quantity, unit)}</Text>
+            </Text>
+            <Chips options={REASONS} value={reason} onChange={setReason} />
+            <Muted>{reasonHelp[reason]}</Muted>
+            <Field
+              label={reason === "count" ? `Counted (${unit})` : reason === "correction" ? `Change (${unit}, + or −)` : `Quantity (${unit})`}
+              value={qty}
+              onChangeText={setQty}
+              keyboardType={reason === "correction" ? "numbers-and-punctuation" : "decimal-pad"}
+              hint={preview != null ? `New stock: ${formatQty(preview, unit)}` : undefined}
+            />
+            <Field label="Note (optional)" value={note} onChangeText={setNote} placeholder={reason === "purchase" ? "Supplier, bill no." : ""} />
+            <Field label={`Reorder level (${unit})`} value={reorder} onChangeText={setReorder} keyboardType="decimal-pad" hint="Shown as low at or below this." />
+            <Button title="Save" big loading={busy} disabled={!qtyValid && !reorderChanged} onPress={save} />
+            <H2>Recent movements</H2>
+            {moves == null ? <Muted>Loading…</Muted> : moves.length === 0 ? <Muted>None yet.</Muted> : null}
+            {(moves ?? []).slice(0, 30).map((mv) => (
+              <Row key={mv.id} style={{ justifyContent: "space-between" }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.body}>{movementLabel[mv.reason] ?? mv.reason}</Text>
+                  <Muted>
+                    {formatDateTime(mv.createdAt)}
+                    {mv.note ? ` · ${mv.note}` : ""}
+                  </Muted>
+                </View>
+                <Text style={[s.body, { color: mv.change < 0 ? colors.danger : colors.success }]}>
+                  {mv.change > 0 ? "+" : ""}
+                  {formatQty(mv.change, unit)}
+                </Text>
+              </Row>
+            ))}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+/** Dish availability at this outlet: switch a dish off ("86") or back on. */
+function Dishes({ sid, businessId }: { sid: string; businessId: string }) {
+  const { currency } = useStore();
+  const [items, setItems] = useState<MenuItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [q, setQ] = useState("");
+  const [onlyOff, setOnlyOff] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [saving, setSaving] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setItems((await loadMenu(sid, businessId)).items);
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [sid, businessId]);
+  usePolling(load, 60000);
+
+  const toggle = async (item: MenuItem, enabled: boolean) => {
+    setSaving(item.id);
+    try {
+      const updated = await api.restaurant.setOutletItem(sid, item.id, { enabled });
+      setItems((cur) => (cur ?? []).map((x) => (x.id === item.id ? updated : x)));
+    } catch (e) {
+      showError(e, "Could not change");
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const shown = useMemo(() => {
+    const n = q.trim().toLowerCase();
+    return (items ?? []).filter(
+      (i) => (!n || i.name.toLowerCase().includes(n) || i.shortCode.toLowerCase().startsWith(n)) && (!onlyOff || !(i.outlet?.available ?? true)),
+    );
+  }, [items, q, onlyOff]);
+
+  return (
+    <FlatList
+      data={shown}
+      keyExtractor={(i) => i.id}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={async () => {
+            setRefreshing(true);
+            await load();
+            setRefreshing(false);
+          }}
+        />
+      }
+      ListHeaderComponent={
+        <View style={{ padding: space.md, gap: space.sm }}>
+          <TextInput value={q} onChangeText={setQ} placeholder="Search dishes" placeholderTextColor={colors.muted} style={s.input} />
+          <Chips options={["all", "off"] as const} value={onlyOff ? "off" : "all"} onChange={(v) => setOnlyOff(v === "off")} labels={{ all: "All dishes", off: "Sold out / off" }} />
+          <Muted>Switched-off dishes can't be ordered here or online. Menu and recipes are edited on the desktop app.</Muted>
+          {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
+        </View>
+      }
+      ListEmptyComponent={items ? <Empty text="No dishes." /> : undefined}
+      renderItem={({ item }) => {
+        const o = item.outlet;
+        const left = o?.portionsLeft;
+        return (
+          <View style={s.listItem}>
+            <Row>
+              <FoodDot type={item.foodType} />
+              <View style={{ flex: 1 }}>
+                <Text style={s.body}>{item.name}</Text>
+                <Row style={{ flexWrap: "wrap" }}>
+                  <Muted>
+                    {formatMoney(outletPrice(item), currency)} · {item.station}
+                    {item.recipe.length ? ` · ${item.recipe.length} ingredients` : ""}
+                  </Muted>
+                  {o && o.enabled && !o.available ? <Badge text="Out of ingredients" tone="danger" /> : null}
+                  {left != null && o?.available ? <Badge text={`${left} left`} tone={left <= 5 ? "warning" : "neutral"} /> : null}
+                </Row>
+              </View>
+              <Switch
+                value={o?.enabled ?? true}
+                disabled={saving === item.id}
+                onValueChange={(v) => toggle(item, v)}
+                trackColor={{ true: colors.primary }}
+              />
+            </Row>
+          </View>
+        );
+      }}
+    />
+  );
+}
