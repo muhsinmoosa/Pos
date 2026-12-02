@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,6 +55,10 @@ type PaymentInput struct {
 	Method    string `json:"method"`
 	Amount    int64  `json:"amount"`
 	Reference string `json:"reference"`
+	// "voucher": the gift voucher or store-credit code.
+	VoucherCode string `json:"voucherCode"`
+	// "card"/"upi" taken on a terminal or a dynamic QR: the core payment intent that succeeded.
+	IntentID string `json:"intentId"`
 }
 
 // BillDiscount is taken off the whole bill: an amount, or a percent in basis points. It is spread over the lines
@@ -79,7 +84,8 @@ type Input struct {
 }
 
 // "account" puts the sale on the customer's credit; "exchange" is credit from items returned in an exchange.
-var methods = map[string]bool{"cash": true, "card": true, "upi": true, "other": true, "account": true}
+// "points" pays with the customer's loyalty points, "voucher" with a gift voucher or store credit.
+var methods = map[string]bool{"cash": true, "card": true, "upi": true, "other": true, "account": true, "points": true, "voucher": true}
 
 const (
 	maxLines        = 500
@@ -133,9 +139,11 @@ type Line struct {
 }
 
 type Payment struct {
-	Method    string `json:"method"`
-	Amount    int64  `json:"amount"`
-	Reference string `json:"reference"`
+	Method      string `json:"method"`
+	Amount      int64  `json:"amount"`
+	Reference   string `json:"reference"`
+	VoucherCode string `json:"voucherCode"`
+	IntentID    string `json:"intentId"`
 }
 
 type RefundLine struct {
@@ -157,6 +165,7 @@ type Refund struct {
 	RoundOff     int64        `json:"roundOff"`
 	Credited     int64        `json:"credited"` // exchanges: the part put toward the new sale
 	Method       string       `json:"method"`
+	VoucherCode  string       `json:"voucherCode"` // refunds to a voucher or as store credit: print the code
 	Reason       string       `json:"reason"`
 	Lines        []RefundLine `json:"lines"`
 	UserID       string       `json:"userId"`
@@ -218,10 +227,15 @@ type Sale struct {
 	CouponCodes   []string     `json:"couponCodes"`
 	ApprovedBy    *string      `json:"approvedBy"`
 	ExchangeOf    *string      `json:"exchangeOf"`
-	Refunded      int64        `json:"refunded"`
-	Refunds       []Refund     `json:"refunds"`
+	PointsEarned  int64        `json:"pointsEarned"`
+	// The e-invoice registered for it (India IRN + signed QR for B2B, Saudi ZATCA QR), when e-invoicing is on.
+	EInvoice *business.EInvoice `json:"einvoice"`
+	Refunded int64              `json:"refunded"`
+	Refunds  []Refund           `json:"refunds"`
 	// Quotes only: the discounts need a manager's PIN.
 	NeedsApproval bool `json:"needsApproval,omitempty"`
+
+	businessID string
 }
 
 func status(total, refunded int64) string {
@@ -270,13 +284,20 @@ func (in *Input) validate(now time.Time, needPayments bool) error {
 	}
 	for i, p := range in.Payments {
 		if !methods[p.Method] {
-			return apperr.Invalidf(fmt.Sprintf("payments[%d].method", i), "cash, card, upi, account or other")
+			return apperr.Invalidf(fmt.Sprintf("payments[%d].method", i), "cash, card, upi, account, points, voucher or other")
 		}
 		if p.Amount <= 0 {
 			return apperr.Invalidf(fmt.Sprintf("payments[%d].amount", i), "more than 0")
 		}
 		if utf8.RuneCountInString(p.Reference) > 100 {
 			return apperr.Invalidf(fmt.Sprintf("payments[%d].reference", i), "too long")
+		}
+		in.Payments[i].VoucherCode = strings.ToUpper(strings.TrimSpace(p.VoucherCode))
+		if p.Method == "voucher" && (in.Payments[i].VoucherCode == "" || len(in.Payments[i].VoucherCode) > 40) {
+			return apperr.Invalidf(fmt.Sprintf("payments[%d].voucherCode", i), "the voucher's code")
+		}
+		if p.IntentID != "" && (len(p.IntentID) > 64 || (p.Method != "card" && p.Method != "upi")) {
+			return apperr.Invalidf(fmt.Sprintf("payments[%d].intentId", i), "only card and UPI payments have one")
 		}
 	}
 	if in.CustomerID != "" && !apperr.IsUUID(in.CustomerID) {
@@ -624,8 +645,36 @@ func (s *Service) Create(ctx context.Context, userID, storeID string, in Input) 
 	if err != nil {
 		return Sale{}, false, saleConflict(err)
 	}
+	s.afterSale(ctx, userID, storeID, in.ID)
 	sale, err = s.get(ctx, in.ID)
 	return sale, true, err
+}
+
+// afterSale runs once a sale is committed: the automatic bill by WhatsApp/SMS (when the business sends every bill
+// and the customer opted in) and the e-invoice (when the business registers them). Both call outside services;
+// their failures don't undo the sale (a failed e-invoice is kept as "failed" and the till can retry it).
+func (s *Service) afterSale(ctx context.Context, userID, storeID, saleID string) {
+	sale, err := s.get(ctx, saleID)
+	if err != nil {
+		return
+	}
+	if sale.CustomerID != nil {
+		if _, err := s.biz.SendReceipt(ctx, business.ReceiptMessage{StoreID: storeID, UserID: userID, CustomerID: *sale.CustomerID,
+			RefModule: "retail", RefID: sale.ID, RefNo: sale.ReceiptNo, Total: sale.Total, Auto: true}); err != nil {
+			slog.Warn("retail: automatic bill not sent", "sale", sale.ID, "err", err)
+		}
+	}
+	s.registerEInvoice(ctx, userID, storeID, sale.businessID, sale.ID)
+}
+
+func (s *Service) registerEInvoice(ctx context.Context, userID, storeID, businessID, docID string) {
+	doc, err := s.Document(ctx, businessID, docID)
+	if err == nil {
+		_, err = s.biz.RegisterEInvoice(ctx, storeID, userID, doc)
+	}
+	if err != nil {
+		slog.Warn("retail: e-invoice not registered", "document", docID, "err", err)
+	}
 }
 
 // saleConflict explains a duplicate sale ID or expired stock.
@@ -661,19 +710,25 @@ func (s *Service) createTx(ctx context.Context, tx pgx.Tx, userID, storeID strin
 		}
 	}
 	applied := min(credit, p.total)
-	var paid, cash, account int64
+	var paid, cash, account, points, voucher int64
 	byMethod := map[string]int64{}
 	var order []string
 	for i, py := range in.Payments {
 		paid += py.Amount
-		if py.Method == "cash" {
+		switch py.Method {
+		case "cash":
 			cash += py.Amount
-		}
-		if py.Method == "account" {
+		case "account", "points":
 			if p.customer == nil {
-				return nil, apperr.Invalidf(fmt.Sprintf("payments[%d].method", i), "choose a customer to sell on account")
+				return nil, apperr.Invalidf(fmt.Sprintf("payments[%d].method", i), "choose the customer first")
 			}
-			account += py.Amount
+			if py.Method == "account" {
+				account += py.Amount
+			} else {
+				points += py.Amount
+			}
+		case "voucher":
+			voucher += py.Amount
 		}
 		if _, ok := byMethod[py.Method]; !ok {
 			order = append(order, py.Method)
@@ -743,12 +798,28 @@ func (s *Service) createTx(ctx context.Context, tx pgx.Tx, userID, storeID strin
 		}
 	}
 	pos := 0
-	for _, py := range in.Payments {
-		if _, err := tx.Exec(ctx, `INSERT INTO retail_sale_payments (sale_id, position, method, amount, reference) VALUES ($1, $2, $3, $4, $5)`,
-			in.ID, pos, py.Method, py.Amount, strings.TrimSpace(py.Reference)); err != nil {
+	use := business.VoucherUse{StoreID: storeID, UserID: userID, RefModule: "retail", RefID: in.ID, RefNo: receiptNo}
+	pointsEntry := business.PointsEntry{StoreID: storeID, UserID: userID, RefModule: "retail", RefID: in.ID, RefNo: receiptNo}
+	for i, py := range in.Payments {
+		if _, err := tx.Exec(ctx, `INSERT INTO retail_sale_payments (sale_id, position, method, amount, reference, voucher_code, intent_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`, in.ID, pos, py.Method, py.Amount, strings.TrimSpace(py.Reference), py.VoucherCode, py.IntentID); err != nil {
 			return nil, err
 		}
 		pos++
+		switch {
+		case py.Method == "voucher":
+			if _, err := s.biz.RedeemVoucher(ctx, tx, p.businessID, py.VoucherCode, py.Amount, use); err != nil {
+				return nil, err
+			}
+		case py.Method == "points":
+			if _, err := s.biz.RedeemPoints(ctx, tx, p.businessID, p.customer.ID, py.Amount, pointsEntry); err != nil {
+				return nil, err
+			}
+		case py.IntentID != "":
+			if err := s.biz.UsePaymentIntent(ctx, tx, storeID, py.IntentID, py.Method, py.Amount, "retail:"+in.ID); err != nil {
+				return nil, fieldAt(err, fmt.Sprintf("payments[%d].intentId", i))
+			}
+		}
 	}
 	if applied > 0 {
 		if _, err := tx.Exec(ctx, `INSERT INTO retail_sale_payments (sale_id, position, method, amount) VALUES ($1, $2, 'exchange', $3)`,
@@ -760,6 +831,20 @@ func (s *Service) createTx(ctx context.Context, tx pgx.Tx, userID, storeID strin
 		if err := s.biz.ChargeCustomer(ctx, tx, p.businessID, p.customer.ID, business.Entry{StoreID: storeID, Amount: account,
 			Method: "account", RefModule: "retail", RefID: in.ID, RefNo: receiptNo, UserID: userID}); err != nil {
 			return nil, err
+		}
+	}
+	// Points are earned on what was paid in money: not points, vouchers or returned items.
+	if p.customer != nil {
+		if spend := p.total - points - voucher - applied; spend > 0 {
+			earned, err := s.biz.EarnPoints(ctx, tx, p.businessID, p.customer.ID, spend, pointsEntry)
+			if err != nil {
+				return nil, err
+			}
+			if earned != 0 {
+				if _, err := tx.Exec(ctx, `UPDATE retail_sales SET points_earned = $2 WHERE id = $1`, in.ID, earned); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	// The shift sees the money: cash net of change.
@@ -786,6 +871,15 @@ func (s *Service) createTx(ctx context.Context, tx pgx.Tx, userID, storeID strin
 		}
 	}
 	return p, nil
+}
+
+// fieldAt keeps a core error but names the input field it came from when it had none.
+func fieldAt(err error, field string) error {
+	var inv *apperr.Invalid
+	if errors.As(err, &inv) && inv.Field == "" {
+		return apperr.Invalidf(field, inv.Message)
+	}
+	return err
 }
 
 func nullable(s string) *string {
@@ -857,16 +951,17 @@ func (s *Service) Get(ctx context.Context, userID, storeID, id string) (Sale, er
 const saleSelect = `SELECT s.id, s.store_id, s.number, st.code, s.occurred_at, s.created_at, s.cashier_id, u.name, u.email,
 	s.customer_name, s.customer_phone, s.note, s.subtotal, s.discount, s.tax, s.total, s.paid, s.change, s.refunded,
 	s.customer_id, s.customer_tax_id, s.place_of_supply, s.inter_region, s.seller, s.bill_discount, s.promo_discount, s.round_off,
-	s.coupon_codes, s.approved_by, s.exchange_of
+	s.coupon_codes, s.approved_by, s.exchange_of, s.points_earned, st.business_id
 	FROM retail_sales s JOIN stores st ON st.id = s.store_id JOIN users u ON u.id = s.cashier_id`
 
 func scanSale(row pgx.Row) (Sale, error) {
 	var x Sale
-	var code, email string
+	var code, email, businessID string
 	err := row.Scan(&x.ID, &x.StoreID, &x.Number, &code, &x.OccurredAt, &x.CreatedAt, &x.CashierID, &x.CashierName, &email,
 		&x.CustomerName, &x.CustomerPhone, &x.Note, &x.Subtotal, &x.Discount, &x.Tax, &x.Total, &x.Paid, &x.Change, &x.Refunded,
 		&x.CustomerID, &x.CustomerTaxID, &x.PlaceOfSupply, &x.InterRegion, &x.Seller, &x.BillDiscount, &x.PromoDiscount, &x.RoundOff,
-		&x.CouponCodes, &x.ApprovedBy, &x.ExchangeOf)
+		&x.CouponCodes, &x.ApprovedBy, &x.ExchangeOf, &x.PointsEarned, &businessID)
+	x.businessID = businessID
 	if x.CashierName == "" {
 		x.CashierName = email
 	}
@@ -887,7 +982,9 @@ func (s *Service) get(ctx context.Context, id string) (Sale, error) {
 	if err := s.loadDetails(ctx, list); err != nil {
 		return sale, err
 	}
-	return list[0], nil
+	sale = list[0]
+	sale.EInvoice, err = s.biz.EInvoiceFor(ctx, s.pool, sale.businessID, "retail", sale.ID)
+	return sale, err
 }
 
 const lineCols = `id, product_id, name, sku, barcode, unit, quantity_milli, unit_price, discount, tax_rate_bps, tax, total,
@@ -941,7 +1038,7 @@ func (s *Service) loadDetails(ctx context.Context, list []Sale) error {
 	for i := range list {
 		list[i].TaxSummary = summary(list[i].Lines)
 	}
-	rows, err = s.pool.Query(ctx, `SELECT sale_id, method, amount, reference FROM retail_sale_payments WHERE sale_id = ANY($1::uuid[])
+	rows, err = s.pool.Query(ctx, `SELECT sale_id, method, amount, reference, voucher_code, intent_id FROM retail_sale_payments WHERE sale_id = ANY($1::uuid[])
 		ORDER BY sale_id, position`, ids)
 	if err != nil {
 		return err
@@ -949,7 +1046,7 @@ func (s *Service) loadDetails(ctx context.Context, list []Sale) error {
 	for rows.Next() {
 		var sid string
 		var p Payment
-		if err := rows.Scan(&sid, &p.Method, &p.Amount, &p.Reference); err != nil {
+		if err := rows.Scan(&sid, &p.Method, &p.Amount, &p.Reference, &p.VoucherCode, &p.IntentID); err != nil {
 			rows.Close()
 			return err
 		}

@@ -83,6 +83,11 @@ func (m *Module) Routes(r module.Routes) {
 	m.purchase.RegisterStore(r.Store)
 }
 
+// Document finds one sale or refund (module.DocumentFinder), for e-invoices.
+func (m *Module) Document(ctx context.Context, _ module.Querier, businessID, id string) (module.Document, error) {
+	return m.salesSvc.Document(ctx, businessID, id)
+}
+
 // Documents lists the module's sales and refunds for the core reports (module.Reporter).
 func (m *Module) Documents(ctx context.Context, _ module.Querier, f module.ReportFilter) ([]module.Document, error) {
 	return m.salesSvc.Documents(ctx, f)

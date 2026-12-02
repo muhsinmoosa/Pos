@@ -14,12 +14,12 @@ export type BusinessRole = "owner" | "admin";
 export type ModuleId = "retail" | "restaurant";
 /** Store roles: core "manager" plus each module's (retail: cashier; restaurant: waiter, kitchen, biller). */
 export type StoreRole = "manager" | "cashier" | "waiter" | "kitchen" | "biller" | (string & {});
-/** "account" puts the amount on the customer's credit (khata); it needs a customer with a credit limit. */
-export type PaymentMethod = "cash" | "card" | "upi" | "other" | "account";
 /**
- * Payment methods the core's growth helpers add (fold into PaymentMethod once the modules accept them):
+ * "account" puts the amount on the customer's credit (khata); it needs a customer with a credit limit.
  * "points" pays with the customer's loyalty points (whole points); "voucher" with a gift voucher or store credit code.
  */
+export type PaymentMethod = "cash" | "card" | "upi" | "other" | "account" | GrowthPaymentMethod;
+/** The methods the growth helpers add (kept as a name; part of PaymentMethod). */
 export type GrowthPaymentMethod = "points" | "voucher";
 
 export interface User {

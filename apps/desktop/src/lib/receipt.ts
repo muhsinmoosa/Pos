@@ -64,6 +64,8 @@ export const methodLabel: Record<RetailPaymentMethod, string> = {
   upi: "UPI",
   other: "Other",
   account: "On account",
+  points: "Points",
+  voucher: "Voucher",
   exchange: "Exchange",
 };
 

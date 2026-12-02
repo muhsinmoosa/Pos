@@ -1,5 +1,5 @@
 // Retail module (supermarkets, groceries, shops): /businesses/:bid/retail/… and /stores/:sid/retail/…
-import type { PaymentMethod, TaxAmount } from "./types";
+import type { EInvoice, PaymentMethod, TaxAmount } from "./types";
 
 export type Unit = "each" | "kg" | "g" | "l" | "ml";
 export type AdjustmentReason = "receive" | "count" | "damage" | "expired" | "return" | "correction";
@@ -183,9 +183,13 @@ export interface SaleLineInput {
 }
 
 export interface PaymentInput {
+  /** "points" needs the sale's customer; "voucher" needs voucherCode. */
   method: PaymentMethod;
   amount: number;
   reference?: string;
+  voucherCode?: string;
+  /** card / upi taken on a terminal or dynamic QR (core TakePayment): the succeeded payment intent. */
+  intentId?: string;
 }
 
 /** Off the whole bill: an amount or a percent (basis points), spread over the lines before tax. */
@@ -263,6 +267,8 @@ export interface Payment {
   method: RetailPaymentMethod;
   amount: number;
   reference: string;
+  voucherCode: string;
+  intentId: string;
 }
 
 export interface Refund {
@@ -279,6 +285,8 @@ export interface Refund {
   /** Exchanges: the part put toward the new sale. */
   credited: number;
   method: RetailPaymentMethod;
+  /** Refunds to a voucher or as store credit: the code to print. */
+  voucherCode: string;
   reason: string;
   lines: { lineId: string; quantity: number; taxable: number; tax: number; amount: number }[];
   userId: string;
@@ -343,6 +351,10 @@ export interface Sale {
   approvedBy: string | null;
   /** Exchanges: the sale whose items came back. */
   exchangeOf: string | null;
+  /** Loyalty points the customer earned on it. */
+  pointsEarned: number;
+  /** When e-invoicing is on: print irn, ackNo and signedQr (as a QR code). */
+  einvoice?: EInvoice | null;
   refunded: number;
   refunds: Refund[];
   /** Quotes only: the discounts need a manager's PIN. */
@@ -352,8 +364,15 @@ export interface Sale {
 export interface RefundInput {
   id: string;
   lines: { lineId: string; quantity: number }[];
-  /** "account" takes it off what the customer owes (sales with a customer). */
+  /**
+   * "account" takes it off what the customer owes, "points" gives points back, "voucher" puts it back on the voucher
+   * the sale was paid with (sales with a customer / paid that way).
+   */
   method: PaymentMethod;
+  /** Give it back as store credit (a new voucher code, in the refund's voucherCode) instead of money. */
+  storeCredit?: boolean;
+  /** Store credit validity in days; 0 = no expiry. */
+  storeCreditDays?: number;
   reason?: string;
   /** Put the items back in stock (default true). */
   restock?: boolean;

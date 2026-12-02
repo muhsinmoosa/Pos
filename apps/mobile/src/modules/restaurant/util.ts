@@ -53,6 +53,8 @@ export const methodLabel: Record<PaymentMethod | "online", string> = {
   upi: "UPI",
   other: "Other",
   account: "On account",
+  points: "Points",
+  voucher: "Voucher",
   online: "Paid online",
 };
 

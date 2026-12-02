@@ -3,7 +3,9 @@ package sales
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/module"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
 	"github.com/muhsinmoosa/pos/api/internal/tax"
@@ -12,11 +14,40 @@ import (
 // Documents lists a business's sales (invoices) and refunds (credit notes) for the core reports. Everything comes
 // from what was stored at the time; nothing is recomputed.
 func (s *Service) Documents(ctx context.Context, f module.ReportFilter) ([]module.Document, error) {
-	args := []any{f.BusinessID, f.From, f.To}
-	storeFilter := ``
-	if len(f.StoreIDs) > 0 {
-		args = append(args, f.StoreIDs)
-		storeFilter = ` AND st.id = ANY($4::uuid[])`
+	return s.documents(ctx, f, "")
+}
+
+// Document finds one sale or refund by ID (module.DocumentFinder), for e-invoices.
+func (s *Service) Document(ctx context.Context, businessID, id string) (module.Document, error) {
+	if !apperr.IsUUID(id) {
+		return module.Document{}, apperr.ErrNotFound
+	}
+	docs, err := s.documents(ctx, module.ReportFilter{BusinessID: businessID}, strings.ToLower(id))
+	if err != nil {
+		return module.Document{}, err
+	}
+	if len(docs) == 0 {
+		return module.Document{}, apperr.ErrNotFound
+	}
+	return docs[0], nil
+}
+
+// documents lists the filter's documents, or the one with this ID (dates ignored).
+func (s *Service) documents(ctx context.Context, f module.ReportFilter, id string) ([]module.Document, error) {
+	args := []any{f.BusinessID}
+	saleFilter, refundFilter := ``, ``
+	if id != "" {
+		args = append(args, id)
+		saleFilter, refundFilter = ` AND s.id = $2`, ` AND r.id = $2`
+	} else {
+		args = append(args, f.From, f.To)
+		saleFilter = ` AND s.occurred_at >= $2 AND s.occurred_at < $3`
+		refundFilter = ` AND r.created_at >= $2 AND r.created_at < $3`
+		if len(f.StoreIDs) > 0 {
+			args = append(args, f.StoreIDs)
+			saleFilter += ` AND st.id = ANY($4::uuid[])`
+			refundFilter += ` AND st.id = ANY($4::uuid[])`
+		}
 	}
 	out := []module.Document{}
 
@@ -24,7 +55,7 @@ func (s *Service) Documents(ctx context.Context, f module.ReportFilter) ([]modul
 	rows, err := s.pool.Query(ctx, `SELECT s.id, s.store_id, st.code, s.number, s.occurred_at, s.cashier_id, s.customer_id, s.customer_name,
 		s.customer_tax_id, s.place_of_supply, COALESCE(s.seller->>'region', st.region, ''), s.discount, s.round_off, s.total
 		FROM retail_sales s JOIN stores st ON st.id = s.store_id
-		WHERE st.business_id = $1 AND s.occurred_at >= $2 AND s.occurred_at < $3`+storeFilter+` ORDER BY s.occurred_at`, args...)
+		WHERE st.business_id = $1`+saleFilter+` ORDER BY s.occurred_at`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +138,7 @@ func (s *Service) Documents(ctx context.Context, f module.ReportFilter) ([]modul
 	rows, err = s.pool.Query(ctx, `SELECT r.id, s.store_id, st.code, r.number, s.number, r.created_at, r.user_id, s.customer_id, s.customer_name,
 		s.customer_tax_id, s.place_of_supply, COALESCE(s.seller->>'region', st.region, ''), r.round_off, r.amount, r.method, r.credited
 		FROM retail_refunds r JOIN retail_sales s ON s.id = r.sale_id JOIN stores st ON st.id = s.store_id
-		WHERE st.business_id = $1 AND r.created_at >= $2 AND r.created_at < $3`+storeFilter+` ORDER BY r.created_at`, args...)
+		WHERE st.business_id = $1`+refundFilter+` ORDER BY r.created_at`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -30,6 +30,9 @@ type RefundInput struct {
 	Reason      string            `json:"reason"`
 	Restock     *bool             `json:"restock"`
 	ApprovalPin string            `json:"approvalPin"` // a manager's PIN when the caller may not refund
+	// Give it back as store credit (a new voucher; method becomes "voucher") instead of money.
+	StoreCredit     bool `json:"storeCredit"`
+	StoreCreditDays int  `json:"storeCreditDays"` // 0 = no expiry
 }
 
 func (in *RefundInput) clean() error {
@@ -37,8 +40,14 @@ func (in *RefundInput) clean() error {
 		return apperr.Invalidf("id", "a UUID made by the client")
 	}
 	in.ID = strings.ToLower(in.ID)
+	if in.StoreCredit {
+		in.Method = "voucher"
+	}
 	if !methods[in.Method] {
-		return apperr.Invalidf("method", "cash, card, upi, account or other")
+		return apperr.Invalidf("method", "cash, card, upi, account, points, voucher or other")
+	}
+	if in.StoreCreditDays < 0 || in.StoreCreditDays > 3650 {
+		return apperr.Invalidf("storeCreditDays", "0–3650 (0 = no expiry)")
 	}
 	if len(in.Lines) == 0 || len(in.Lines) > maxLines {
 		return apperr.Invalidf("lines", "choose what to refund")
@@ -91,7 +100,13 @@ func (s *Service) Refund(ctx context.Context, userID, storeID, saleID string, in
 	if err != nil {
 		return Refund{}, err
 	}
-	return s.refund(ctx, in.ID)
+	r, err := s.refund(ctx, in.ID)
+	if err == nil {
+		if bid, berr := s.biz.StoreBusiness(ctx, storeID); berr == nil {
+			s.registerEInvoice(ctx, userID, storeID, bid, r.ID)
+		}
+	}
+	return r, err
 }
 
 // refundTx records a refund inside a transaction and returns its amount. Up to creditCap of it is credited to an
@@ -109,8 +124,24 @@ func (s *Service) refundTx(ctx context.Context, tx pgx.Tx, userID, storeID, sale
 	if err != nil {
 		return 0, err
 	}
-	if in.Method == "account" && customerID == nil {
-		return 0, apperr.Invalidf("method", "this sale has no customer account")
+	if (in.Method == "account" || in.Method == "points") && customerID == nil {
+		return 0, apperr.Invalidf("method", "this sale has no customer")
+	}
+	// How the sale was paid: points and vouchers go back where they came from; the rest was money "spent" (loyalty).
+	var saleTotal, paidPoints, paidVoucher, paidExchange int64
+	var saleVoucher string
+	if err := tx.QueryRow(ctx, `SELECT s.total, COALESCE(sum(p.amount) FILTER (WHERE p.method = 'points'), 0),
+		COALESCE(sum(p.amount) FILTER (WHERE p.method = 'voucher'), 0), COALESCE(sum(p.amount) FILTER (WHERE p.method = 'exchange'), 0),
+		COALESCE(min(p.voucher_code) FILTER (WHERE p.method = 'voucher'), '')
+		FROM retail_sales s LEFT JOIN retail_sale_payments p ON p.sale_id = s.id WHERE s.id = $1 GROUP BY s.total`, saleID).
+		Scan(&saleTotal, &paidPoints, &paidVoucher, &paidExchange, &saleVoucher); err != nil {
+		return 0, err
+	}
+	if in.Method == "points" && paidPoints == 0 {
+		return 0, apperr.Invalidf("method", "this sale wasn't paid with points")
+	}
+	if in.Method == "voucher" && !in.StoreCredit && saleVoucher == "" {
+		return 0, apperr.Invalidf("method", "this sale wasn't paid with a voucher: give store credit instead")
 	}
 	type lineRow struct {
 		productID                          string
@@ -219,6 +250,38 @@ func (s *Service) refundTx(ctx context.Context, tx pgx.Tx, userID, storeID, sale
 			return 0, err
 		}
 	}
+	use := business.VoucherUse{StoreID: storeID, UserID: userID, RefModule: "retail", RefID: in.ID, RefNo: noteNo}
+	if in.Method == "voucher" && paidBack > 0 {
+		var v business.Voucher
+		if in.StoreCredit {
+			sc := business.StoreCredit{ValidDays: in.StoreCreditDays, VoucherUse: use}
+			if customerID != nil {
+				sc.CustomerID = *customerID
+			}
+			v, err = s.biz.IssueStoreCredit(ctx, tx, businessID, paidBack, sc)
+		} else {
+			v, err = s.biz.RefundToVoucher(ctx, tx, businessID, saleVoucher, paidBack, use)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE retail_refunds SET voucher_code = $2 WHERE id = $1`, in.ID, v.Code); err != nil {
+			return 0, err
+		}
+	}
+	if customerID != nil {
+		pr := business.PointsRefund{OrigRefID: saleID, PointsEntry: business.PointsEntry{StoreID: storeID, UserID: userID,
+			RefModule: "retail", RefID: in.ID, RefNo: noteNo, Note: in.Reason}}
+		if spend := saleTotal - paidPoints - paidVoucher - paidExchange; spend > 0 && saleTotal > 0 {
+			pr.Spend = money.DivRound(amount*spend, saleTotal)
+		}
+		if in.Method == "points" {
+			pr.Redeemed = paidBack
+		}
+		if err := s.biz.RefundPoints(ctx, tx, businessID, *customerID, pr); err != nil {
+			return 0, err
+		}
+	}
 	if err := s.biz.RecordPayment(ctx, tx, business.Payment{StoreID: storeID, UserID: userID, Kind: "refund", Method: in.Method,
 		Amount: -paidBack, RefModule: "retail", RefID: in.ID, Note: noteNo}); err != nil {
 		return 0, err
@@ -234,7 +297,7 @@ func (s *Service) refundTx(ctx context.Context, tx pgx.Tx, userID, storeID, sale
 	return amount, nil
 }
 
-const refundSelect = `SELECT r.id, r.sale_id, r.number, st.code, r.amount, r.tax, r.taxable, r.round_off, r.credited, r.method, r.reason,
+const refundSelect = `SELECT r.id, r.sale_id, r.number, st.code, r.amount, r.tax, r.taxable, r.round_off, r.credited, r.method, r.voucher_code, r.reason,
 	r.user_id, r.approved_by, r.created_at,
 	COALESCE(json_agg(json_build_object('lineId', rl.line_id, 'quantity', rl.quantity_milli / 1000.0, 'amount', rl.amount,
 		'tax', rl.tax, 'taxable', rl.taxable) ORDER BY rl.line_id) FILTER (WHERE rl.line_id IS NOT NULL), '[]')
@@ -245,7 +308,7 @@ func scanRefund(row pgx.Row) (Refund, error) {
 	var r Refund
 	var number *int64
 	var code string
-	err := row.Scan(&r.ID, &r.SaleID, &number, &code, &r.Amount, &r.Tax, &r.Taxable, &r.RoundOff, &r.Credited, &r.Method, &r.Reason,
+	err := row.Scan(&r.ID, &r.SaleID, &number, &code, &r.Amount, &r.Tax, &r.Taxable, &r.RoundOff, &r.Credited, &r.Method, &r.VoucherCode, &r.Reason,
 		&r.UserID, &r.ApprovedBy, &r.CreatedAt, &r.Lines)
 	if number != nil {
 		r.Number = *number
@@ -345,5 +408,9 @@ func (s *Service) Exchange(ctx context.Context, userID, storeID string, in Excha
 	if err != nil {
 		return Exchange{}, saleConflict(err)
 	}
+	if bid, berr := s.biz.StoreBusiness(ctx, storeID); berr == nil {
+		s.registerEInvoice(ctx, userID, storeID, bid, in.Return.ID)
+	}
+	s.afterSale(ctx, userID, storeID, in.Sale.ID)
 	return result()
 }
