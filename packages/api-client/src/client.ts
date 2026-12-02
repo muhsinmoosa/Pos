@@ -13,6 +13,8 @@ import type {
   SalesReport,
   Shift,
   ShiftReport,
+  Supplier,
+  SupplierInput,
   TaxComponent,
   TaxPreset,
   TaxRate,
@@ -140,6 +142,20 @@ export class PosClient {
   /** Owners/admins: opening balances, write-offs (audited). amount > 0 adds to what they owe. */
   adjustCustomerBalance = (bid: string, cid: string, amount: number, note: string) =>
     this.request<Customer>("POST", `/businesses/${bid}/customers/${cid}/adjustments`, { amount, note });
+
+  // Suppliers (shared by every module). Owners/admins and anyone who may purchase at a store.
+  suppliers = (bid: string, q?: { q?: string; limit?: number; offset?: number }) =>
+    this.request<Page<Supplier>>("GET", `/businesses/${bid}/suppliers${qs(q)}`);
+  supplier = (bid: string, spid: string) => this.request<Supplier>("GET", `/businesses/${bid}/suppliers/${spid}`);
+  createSupplier = (bid: string, s: Partial<SupplierInput> & { name: string }) =>
+    this.request<Supplier>("POST", `/businesses/${bid}/suppliers`, s);
+  updateSupplier = (bid: string, spid: string, s: SupplierInput) =>
+    this.request<Supplier>("PUT", `/businesses/${bid}/suppliers/${spid}`, s);
+  supplierLedger = (bid: string, spid: string, q?: { limit?: number; offset?: number }) =>
+    this.request<LedgerEntry[]>("GET", `/businesses/${bid}/suppliers/${spid}/ledger${qs(q)}`);
+  /** With storeId: paid at that store (cash leaves the caller's shift); without: paid by the business. */
+  paySupplier = (bid: string, spid: string, p: { storeId?: string; amount: number; method: string; refNo?: string; note?: string }) =>
+    this.request<Supplier>("POST", `/businesses/${bid}/suppliers/${spid}/payments`, p);
 
   // Shifts (cash sessions at a till)
   shifts = (sid: string, q?: { limit?: number; offset?: number }) =>

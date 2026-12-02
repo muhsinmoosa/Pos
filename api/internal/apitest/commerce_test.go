@@ -294,3 +294,47 @@ func TestReportsEmpty(t *testing.T) {
 		t.Fatalf("backwards range: %d", got)
 	}
 }
+
+func TestSuppliers(t *testing.T) {
+	e := setup(t)
+	owner, manager, cashier := newUser("owner"), newUser("manager"), newUser("cashier")
+	bid, sid := e.newBusiness(owner, true)
+	for _, u := range []user{manager, cashier} {
+		e.must(200, u, "GET", "/me", nil, nil)
+	}
+	e.must(201, owner, "POST", "/stores/"+sid+"/members", map[string]any{"email": manager.email, "role": "manager"}, nil)
+	e.must(201, owner, "POST", "/stores/"+sid+"/members", map[string]any{"email": cashier.email, "role": "cashier"}, nil)
+	base := "/businesses/" + bid + "/suppliers"
+	if got := e.do(cashier, "GET", base, nil, nil); got != 403 {
+		t.Fatalf("cashier lists suppliers: %d", got)
+	}
+	var su struct {
+		ID      string
+		Balance int64
+	}
+	e.must(201, manager, "POST", base, map[string]any{"name": "Fresh Farms", "phone": "0484 222 333"}, &su)
+	// A manager pays cash from their shift; the owner pays by bank.
+	var sh struct{ ID string }
+	e.must(201, manager, "POST", "/stores/"+sid+"/shifts", map[string]any{"openingFloat": 100000}, &sh)
+	e.must(201, manager, "POST", base+"/"+su.ID+"/payments", map[string]any{"storeId": sid, "amount": 30000, "method": "cash", "refNo": "B-12"}, &su)
+	e.must(201, owner, "POST", base+"/"+su.ID+"/payments", map[string]any{"amount": 20000, "method": "bank"}, &su)
+	if su.Balance != -50000 {
+		t.Fatalf("balance = %d", su.Balance)
+	}
+	if got := e.do(manager, "POST", base+"/"+su.ID+"/payments", map[string]any{"amount": 1, "method": "bank"}, nil); got != 403 {
+		t.Fatalf("manager pays without a store: %d", got)
+	}
+	var x shiftReport
+	e.must(200, manager, "GET", "/stores/"+sid+"/shifts/"+sh.ID, nil, &x)
+	if x.PayOuts != -30000 || x.CashExpected != 70000 {
+		t.Fatalf("shift = %+v", x)
+	}
+	var ledger []struct{ Kind string }
+	e.must(200, owner, "GET", base+"/"+su.ID+"/ledger", nil, &ledger)
+	if len(ledger) != 2 {
+		t.Fatalf("ledger = %+v", ledger)
+	}
+	if got := e.do(manager, "PUT", base+"/"+su.ID, map[string]any{"name": "x"}, nil); got != 403 {
+		t.Fatalf("manager edits supplier: %d", got)
+	}
+}

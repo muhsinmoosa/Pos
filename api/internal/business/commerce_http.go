@@ -143,6 +143,43 @@ func (h *Handlers) registerCommerce(r gin.IRoutes) {
 		}
 	})
 
+	// Suppliers
+	r.GET("/businesses/:bid/suppliers", func(c *gin.Context) {
+		limit, offset := Paging(c)
+		items, total, err := h.svc.Suppliers(c.Request.Context(), uid(c), c.Param("bid"), c.Query("q"), limit, offset)
+		apperr.Reply(c, http.StatusOK, gin.H{"items": items, "total": total}, err)
+	})
+	r.POST("/businesses/:bid/suppliers", func(c *gin.Context) {
+		in, ok := bind[SupplierInput](c)
+		if ok {
+			su, err := h.svc.CreateSupplier(c.Request.Context(), uid(c), c.Param("bid"), in)
+			apperr.Reply(c, http.StatusCreated, su, err)
+		}
+	})
+	r.GET("/businesses/:bid/suppliers/:spid", func(c *gin.Context) {
+		su, err := h.svc.GetSupplier(c.Request.Context(), uid(c), c.Param("bid"), c.Param("spid"))
+		apperr.Reply(c, http.StatusOK, su, err)
+	})
+	r.PUT("/businesses/:bid/suppliers/:spid", func(c *gin.Context) {
+		in, ok := bind[SupplierInput](c)
+		if ok {
+			su, err := h.svc.UpdateSupplier(c.Request.Context(), uid(c), c.Param("bid"), c.Param("spid"), in)
+			apperr.Reply(c, http.StatusOK, su, err)
+		}
+	})
+	r.GET("/businesses/:bid/suppliers/:spid/ledger", func(c *gin.Context) {
+		limit, offset := Paging(c)
+		l, err := h.svc.SupplierLedger(c.Request.Context(), uid(c), c.Param("bid"), c.Param("spid"), limit, offset)
+		apperr.Reply(c, http.StatusOK, l, err)
+	})
+	r.POST("/businesses/:bid/suppliers/:spid/payments", func(c *gin.Context) {
+		in, ok := bind[SupplierPaymentInput](c)
+		if ok {
+			su, err := h.svc.PaySupplier(c.Request.Context(), uid(c), c.Param("bid"), c.Param("spid"), in)
+			apperr.Reply(c, http.StatusCreated, su, err)
+		}
+	})
+
 	// Shifts
 	r.GET("/stores/:sid/shifts", func(c *gin.Context) {
 		limit, offset := Paging(c)

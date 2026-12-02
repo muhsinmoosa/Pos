@@ -31,6 +31,8 @@ type business
     define can_manage_customers: owner or admin
     define can_view_reports: owner or admin
     define can_view_audit: owner or admin
+    # Suppliers and what we owe them (purchases themselves are module permissions).
+    define can_manage_suppliers: owner or admin
 
 # A location of a business (shop, branch, restaurant outlet). Modules add their roles (cashier, receptionist…) and
 # permissions with `extend type store`.
@@ -50,3 +52,5 @@ type store
     # Managers approve voids, discounts and refunds with their PIN, see every shift and pay cash out.
     define can_approve: manager or can_manage_stores from business
     define can_view_reports: manager or can_view from business
+    # Receive goods, see suppliers, pay a supplier from this store.
+    define can_purchase: manager or can_manage_stores from business

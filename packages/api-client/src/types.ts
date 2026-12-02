@@ -360,3 +360,20 @@ export type ReportRange = {
   to?: string;
   storeId?: string;
 };
+
+/** Shared by every module. balance > 0 is what the business owes them. */
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  taxId: string;
+  region: string;
+  address: string;
+  notes: string;
+  balance: number;
+  archived: boolean;
+  createdAt: string;
+}
+
+export type SupplierInput = Omit<Supplier, "id" | "balance" | "createdAt" | "archived"> & { archived?: boolean };

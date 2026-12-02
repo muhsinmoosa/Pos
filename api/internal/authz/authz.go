@@ -39,6 +39,7 @@ const (
 	CanManageCustomers Relation = "can_manage_customers"
 	CanViewReports     Relation = "can_view_reports" // also on store
 	CanViewAudit       Relation = "can_view_audit"
+	CanManageSuppliers Relation = "can_manage_suppliers"
 )
 
 // Store (CanManageStaff and CanView also exist on store). Modules define their own relations.
@@ -46,6 +47,7 @@ const (
 	CanManageStore Relation = "can_manage_store"
 	CanServe       Relation = "can_serve"
 	CanApprove     Relation = "can_approve"
+	CanPurchase    Relation = "can_purchase"
 )
 
 func User(id string) string     { return "user:" + id }
