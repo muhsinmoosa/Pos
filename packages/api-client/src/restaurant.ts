@@ -3,13 +3,28 @@ import { qs } from "./http";
 import type { Page, PaymentMethod } from "./types";
 import type {
   FloorTable,
+  GoodsReceipt,
   Ingredient,
-  IngredientUnit,
+  IngredientInput,
   KOT,
   KOTStatus,
   MenuCategory,
+  MenuCategoryInput,
   MenuItem,
   MenuItemInput,
+  Production,
+  PurchaseLineInput,
+  PurchaseOrder,
+  Reservation,
+  ReservationInput,
+  RestaurantInvoice,
+  RestaurantSettings,
+  SplitInput,
+  StockCount,
+  TableQR,
+  Wastage,
+  WastageReport,
+  WasteReason,
   OnlineConnection,
   OnlineConnectionInput,
   OnlineItem,
@@ -41,9 +56,9 @@ export class RestaurantClient {
 
   // Menu, recipes, ingredients (business-wide; owners/admins edit)
   categories = (bid: string) => this.request<MenuCategory[]>("GET", this.b(bid, "/categories"));
-  createCategory = (bid: string, c: { name: string; position?: number }) =>
+  createCategory = (bid: string, c: MenuCategoryInput) =>
     this.request<MenuCategory>("POST", this.b(bid, "/categories"), c);
-  updateCategory = (bid: string, id: string, c: { name: string; position?: number }) =>
+  updateCategory = (bid: string, id: string, c: MenuCategoryInput) =>
     this.request<MenuCategory>("PUT", this.b(bid, `/categories/${id}`), c);
   deleteCategory = (bid: string, id: string) => this.request<void>("DELETE", this.b(bid, `/categories/${id}`));
   /** The whole menu with recipes (archived items left out). */
@@ -54,9 +69,9 @@ export class RestaurantClient {
   updateItem = (bid: string, id: string, i: MenuItemInput) => this.request<MenuItem>("PUT", this.b(bid, `/items/${id}`), i);
   deleteItem = (bid: string, id: string) => this.request<void>("DELETE", this.b(bid, `/items/${id}`));
   ingredients = (bid: string) => this.request<Ingredient[]>("GET", this.b(bid, "/ingredients"));
-  createIngredient = (bid: string, g: { name: string; unit: IngredientUnit; cost?: number }) =>
+  createIngredient = (bid: string, g: IngredientInput) =>
     this.request<Ingredient>("POST", this.b(bid, "/ingredients"), g);
-  updateIngredient = (bid: string, id: string, g: { name: string; unit: IngredientUnit; cost?: number }) =>
+  updateIngredient = (bid: string, id: string, g: IngredientInput) =>
     this.request<Ingredient>("PUT", this.b(bid, `/ingredients/${id}`), g);
   deleteIngredient = (bid: string, id: string) => this.request<void>("DELETE", this.b(bid, `/ingredients/${id}`));
 
@@ -95,24 +110,56 @@ export class RestaurantClient {
   /** 422 if a dish is switched off at the outlet. */
   addLines = (sid: string, id: string, lines: OrderLineInput[]) =>
     this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/lines`), { lines });
-  /** Unsent lines: anyone taking orders. Sent lines: managers, with a reason (ingredients stay used). */
-  voidLine = (sid: string, id: string, lineId: string, reason?: string) =>
-    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/lines/${lineId}/void`), { reason });
-  /** Sends unsent lines to the kitchen: one KOT per station. 422 if nothing new. */
-  sendKOT = (sid: string, id: string) => this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/kot`));
+  /**
+   * Unsent lines: anyone taking orders. Sent lines: a manager or a manager's PIN (403 without; 409 approvalPin when
+   * wrong), with a reason; audited (ingredients stay used). Use with useApproval().
+   */
+  voidLine = (sid: string, id: string, lineId: string, reason?: string, approvalPin?: string) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/lines/${lineId}/void`), { reason, approvalPin });
+  /**
+   * Sends unsent (and accepted) lines to the kitchen: one KOT per station and course. course > 0 fires only that
+   * course. requestId (a client UUID) makes a retry a no-op. 422 if nothing new.
+   */
+  sendKOT = (sid: string, id: string, o?: { course?: number; requestId?: string }) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/kot`), o ?? {});
   moveTable = (sid: string, id: string, tableId: string) =>
     this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/move`), { tableId });
-  /** Prints the bill (all lines must be sent or voided). A discount needs the billing counter or a manager. */
-  bill = (sid: string, id: string, discountBps = 0) =>
-    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/bill`), { discountBps });
-  /** Billed → open, to add items (before any payment). */
-  reopen = (sid: string, id: string) => this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/reopen`));
-  /** Split payments add up; paid in full closes the order and frees the table. Only cash can be overpaid (change). */
-  pay = (sid: string, id: string, p: { method: PaymentMethod; amount: number; reference?: string }) =>
+  /**
+   * Prints the bill and gives it an invoice number (all lines must be sent or voided). A discount needs the billing
+   * counter; above the outlet's discountApprovalBps a manager or a manager's PIN. Audited.
+   */
+  bill = (sid: string, id: string, discountBps = 0, approvalPin?: string) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/bill`), { discountBps, approvalPin });
+  /** Billed → open, to add or void items (before any payment): a manager or a manager's PIN; audited. */
+  reopen = (sid: string, id: string, reason?: string, approvalPin?: string) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/reopen`), { reason, approvalPin });
+  /**
+   * Split payments add up; paid in full closes the order and frees the table. Only cash can be overpaid (change).
+   * "account" charges the linked customer's credit. tip is on top (not revenue). id (client UUID) makes a retry a
+   * no-op. 409 field "shift" when the outlet requires an open shift ("Open a shift first").
+   */
+  pay = (sid: string, id: string, p: { id?: string; method: PaymentMethod; amount: number; tip?: number; reference?: string }) =>
     this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/payments`), p);
-  /** Managers; not after payments. Tickets the kitchen hasn't started give their ingredients back. */
-  cancel = (sid: string, id: string, reason: string) =>
-    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/cancel`), { reason });
+  /** A manager or a manager's PIN; not after payments; audited. Tickets the kitchen hasn't started give their ingredients back. */
+  cancel = (sid: string, id: string, reason: string, approvalPin?: string) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/cancel`), { reason, approvalPin });
+  /** Link a core customer ("" unlinks): B2B bill, "account" payments, inter-region tax by their region. */
+  setOrderCustomer = (sid: string, id: string, customerId: string) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/customer`), { customerId });
+  /** The billing counter: change or remove (0) the service charge. Audited. */
+  setServiceCharge = (sid: string, id: string, bps: number) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/service-charge`), { bps });
+  /** Splits a running, unpaid order into checks (each its own order and invoice). Returns this order, then the new checks. */
+  split = (sid: string, id: string, s: SplitInput) =>
+    this.request<RestaurantOrder[]>("POST", this.s(sid, `/orders/${id}/split`), s);
+  /** Moves another open order's lines and tickets into this one (merge tables). */
+  merge = (sid: string, id: string, otherOrderId: string) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/merge`), { orderId: otherOrderId });
+  /** QR guest lines: accept (they can go to the kitchen) or reject (voided). */
+  reviewGuestLines = (sid: string, id: string, r: { accept?: string[]; reject?: string[] }) =>
+    this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/guest-lines`), r);
+  /** The order with the seller's legal details, for printing the bill. */
+  invoice = (sid: string, id: string) => this.request<RestaurantInvoice>("GET", this.s(sid, `/orders/${id}/invoice`));
   /**
    * Online orders: accepted (sends the KOT), ready (also automatic when the kitchen marks every ticket ready),
    * dispatched, completed (paid on the platform), cancelled (reason required; managers once accepted).
@@ -138,6 +185,56 @@ export class RestaurantClient {
 
   dailyReport = (sid: string, date?: string) =>
     this.request<RestaurantDailyReport>("GET", this.s(sid, "/reports/daily", { date }));
+  /** Dates YYYY-MM-DD in the outlet's time zone (default today). */
+  wastageReport = (sid: string, q?: { from?: string; to?: string }) =>
+    this.request<WastageReport>("GET", this.s(sid, "/reports/wastage", q));
+
+  // Outlet billing rules (managers change them)
+  settings = (sid: string) => this.request<RestaurantSettings>("GET", this.s(sid, "/settings"));
+  saveSettings = (sid: string, s: RestaurantSettings) => this.request<RestaurantSettings>("PUT", this.s(sid, "/settings"), s);
+  /** A new QR code for a table (the old one stops working). Managers. */
+  newTableQR = (sid: string, tableId: string) => this.request<TableQR>("POST", this.s(sid, `/tables/${tableId}/qr`));
+
+  // Reservations and waitlist
+  /** A day's reservations and waitlist (date "" = today); active leaves out seated, cancelled and no-shows. */
+  reservations = (sid: string, q?: { date?: string; active?: boolean }) =>
+    this.request<Reservation[]>("GET", this.s(sid, "/reservations", q));
+  createReservation = (sid: string, r: ReservationInput) => this.request<Reservation>("POST", this.s(sid, "/reservations"), r);
+  updateReservation = (sid: string, id: string, r: ReservationInput) =>
+    this.request<Reservation>("PUT", this.s(sid, `/reservations/${id}`), r);
+  /** Opens a dine-in order on the table (the reserved one when tableId is omitted). 409 if the table is busy. */
+  seatReservation = (sid: string, id: string, tableId?: string) =>
+    this.request<Reservation>("POST", this.s(sid, `/reservations/${id}/seat`), { tableId });
+
+  // Buying ingredients (core can_purchase: managers, owners)
+  purchaseOrders = (sid: string, status?: PurchaseOrder["status"]) =>
+    this.request<PurchaseOrder[]>("GET", this.s(sid, "/purchase-orders", { status }));
+  purchaseOrder = (sid: string, id: string) => this.request<PurchaseOrder>("GET", this.s(sid, `/purchase-orders/${id}`));
+  createPurchaseOrder = (sid: string, p: { supplierId: string; expectedOn?: string; note?: string; lines: PurchaseLineInput[] }) =>
+    this.request<PurchaseOrder>("POST", this.s(sid, "/purchase-orders"), p);
+  cancelPurchaseOrder = (sid: string, id: string) =>
+    this.request<PurchaseOrder>("POST", this.s(sid, `/purchase-orders/${id}/cancel`));
+  goodsReceipts = (sid: string) => this.request<GoodsReceipt[]>("GET", this.s(sid, "/goods-receipts"));
+  goodsReceipt = (sid: string, id: string) => this.request<GoodsReceipt>("GET", this.s(sid, `/goods-receipts/${id}`));
+  /** Stock goes up, ingredient costs become the price paid, the bill goes on the supplier's ledger. */
+  receiveGoods = (
+    sid: string,
+    g: { supplierId: string; purchaseOrderId?: string; supplierBillNo?: string; tax?: number; note?: string; lines: PurchaseLineInput[] },
+  ) => this.request<GoodsReceipt>("POST", this.s(sid, "/goods-receipts"), g);
+
+  // Prep production, wastage, stock counts (managers)
+  productions = (sid: string, date?: string) => this.request<Production[]>("GET", this.s(sid, "/production", { date }));
+  /** Makes a prep item: its inputs leave stock, the quantity made joins it. */
+  produce = (sid: string, p: { ingredientId: string; quantity: number; note?: string }) =>
+    this.request<Production>("POST", this.s(sid, "/production"), p);
+  /** An ingredient, or a dish (its recipe is written off). Audited at cost. */
+  waste = (sid: string, w: { ingredientId?: string; itemId?: string; quantity: number; reason: WasteReason; note?: string }) =>
+    this.request<Wastage>("POST", this.s(sid, "/wastage"), w);
+  stockCounts = (sid: string) => this.request<StockCount[]>("GET", this.s(sid, "/stock-counts"));
+  stockCount = (sid: string, id: string) => this.request<StockCount>("GET", this.s(sid, `/stock-counts/${id}`));
+  /** Day-end count: stock becomes what was counted; the variance is kept and audited. */
+  countStock = (sid: string, c: { note?: string; lines: { ingredientId: string; counted: number }[] }) =>
+    this.request<StockCount>("POST", this.s(sid, "/stock-counts"), c);
 
   // Online ordering (Swiggy, Zomato…): 404 on servers without ONLINE_ORDERS_ENABLED.
   /** details: what connecting to each provider needs. */

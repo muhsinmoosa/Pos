@@ -1,6 +1,6 @@
 // Restaurant module ("hotel" in South Asian usage): /businesses/:bid/restaurant/… and /stores/:sid/restaurant/…
 // Quantities are decimals (0.25 kg); money is minor units; tax in basis points (GST on food: 500 = 5%).
-import type { PaymentMethod } from "./types";
+import type { PaymentMethod, TaxAmount } from "./types";
 
 export type FoodType = "veg" | "non_veg" | "egg";
 export type IngredientUnit = "g" | "kg" | "ml" | "l" | "each";
@@ -8,11 +8,55 @@ export type RestaurantOrderType = "dine_in" | "takeaway" | "delivery" | "online"
 export type RestaurantOrderStatus = "open" | "billed" | "paid" | "cancelled";
 export type OnlineStatus = "placed" | "accepted" | "ready" | "dispatched" | "completed" | "cancelled";
 export type KOTStatus = "new" | "preparing" | "ready" | "served" | "cancelled";
+/** Where a dish is sold (menus by channel). An empty list = every channel. */
+export type SalesChannel = "dine_in" | "takeaway" | "delivery" | "online";
 
 export interface MenuCategory {
   id: string;
   name: string;
   position: number;
+  /** Channels its dishes are sold on; [] = all. Dishes may narrow it. */
+  channels: SalesChannel[];
+  /** Serving hours at the outlet ("HH:MM"; end before start wraps past midnight); both null = all day. */
+  availableFrom: string | null;
+  availableTo: string | null;
+}
+
+export interface MenuCategoryInput {
+  name: string;
+  position?: number;
+  channels?: SalesChannel[];
+  availableFrom?: string | null;
+  availableTo?: string | null;
+}
+
+/** A way a dish is sold (half/full, sizes), at its own price. recipeScale scales the recipe (0.5 = half). */
+export interface MenuVariant {
+  id: string;
+  name: string;
+  price: number;
+  recipeScale: number;
+}
+
+export interface MenuAddon {
+  id: string;
+  name: string;
+  price: number;
+}
+
+/** A choice on a dish: at least minSelect, at most maxSelect of its add-ons. */
+export interface MenuAddonGroup {
+  id: string;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+  addons: MenuAddon[];
+}
+
+export interface ComboPart {
+  itemId: string;
+  name: string;
+  quantity: number;
 }
 
 export interface RecipeLine {
@@ -33,7 +77,11 @@ export interface OutletStatus {
   enabled: boolean;
   /** Portions the ingredients on hand allow; null = no recipe, stock not tracked. */
   portionsLeft: number | null;
-  /** Enabled and (no recipe or ≥ 1 portion left). Drives online sold-out too. */
+  /** Inside its serving hours now (its own, else its category's). */
+  inWindow: boolean;
+  /** Channels it is sold on here (its own, else its category's); [] = all. */
+  channels: SalesChannel[];
+  /** Enabled, in its hours and (no recipe or ≥ 1 portion left). Drives online sold-out too. */
   available: boolean;
 }
 
@@ -45,12 +93,27 @@ export interface MenuItem {
   shortCode: string;
   description: string;
   price: number;
+  /** Used when no tax rate is chosen. */
   taxRateBps: number;
+  /** A core tax rate (components such as CGST + SGST, IGST across regions). */
+  taxRateId: string | null;
+  /** HSN / SAC. */
+  taxCode: string;
   foodType: FoodType;
   /** KOTs are split by station: "kitchen", "bar"… */
   station: string;
+  kind: "dish" | "combo";
+  /** Per portion on takeaway and delivery orders. */
+  packagingCharge: number;
+  channels: SalesChannel[];
+  availableFrom: string | null;
+  availableTo: string | null;
   active: boolean;
   recipe: RecipeLine[];
+  variants: MenuVariant[];
+  addonGroups: MenuAddonGroup[];
+  /** Combos: the dishes in it. */
+  comboParts: ComboPart[];
   updatedAt: string;
   outlet?: OutletStatus;
 }
@@ -61,23 +124,48 @@ export interface MenuItemInput {
   shortCode?: string;
   description?: string;
   price: number;
-  /** Default 500 (5%). */
+  /** Default 500 (5%); used when no taxRateId. */
   taxRateBps?: number;
+  /** "" = none. */
+  taxRateId?: string;
+  taxCode?: string;
   foodType?: FoodType;
   station?: string;
+  kind?: "dish" | "combo";
+  packagingCharge?: number;
+  channels?: SalesChannel[];
+  availableFrom?: string | null;
+  availableTo?: string | null;
   /** Activating counts against "restaurant.menu_items" (Free: 100). */
   active?: boolean;
   /** Replaces the recipe when given. */
   recipe?: { ingredientId: string; quantity: number }[];
+  /** Replace the dish's variants / add-on groups / combo parts when given; send ids back to keep them. */
+  variants?: { id?: string; name: string; price: number; recipeScale?: number }[];
+  addonGroups?: { id?: string; name: string; minSelect: number; maxSelect: number; addons: { id?: string; name: string; price: number }[] }[];
+  comboParts?: { itemId: string; quantity: number }[];
 }
 
 export interface Ingredient {
   id: string;
   name: string;
   unit: IngredientUnit;
-  /** Per unit. */
+  /** Per unit. Receiving goods sets it to the price paid; production to what the batch cost. */
   cost: number;
   updatedAt: string;
+  /** Prep (semi-finished) item made in batches: one batch of `yield` uses prepRecipe. */
+  prep: boolean;
+  yield: number;
+  prepRecipe: RecipeLine[];
+}
+
+export interface IngredientInput {
+  name: string;
+  unit: IngredientUnit;
+  cost?: number;
+  prep?: boolean;
+  yield?: number;
+  prepRecipe?: { ingredientId: string; quantity: number }[];
 }
 
 export interface StockLine {
@@ -92,7 +180,7 @@ export type StockReason = "purchase" | "count" | "waste" | "correction";
 export interface IngredientMovement {
   id: string;
   change: number;
-  reason: StockReason | "kot" | "kot_cancelled";
+  reason: StockReason | "kot" | "kot_cancelled" | "production" | "production_use";
   note: string;
   kotId: string | null;
   createdAt: string;
@@ -104,6 +192,8 @@ export interface Table {
   area: string;
   seats: number;
   active: boolean;
+  /** In the code printed on the table (QR ordering); null until one is made. */
+  qrToken: string | null;
 }
 
 export interface FloorTable {
@@ -117,22 +207,56 @@ export interface FloorTable {
     /** Lines not sent to the kitchen yet. */
     unsent: number;
     readyKots: number;
+    /** Items guests ordered from the QR code, waiting for a waiter. */
+    guestLines: number;
+    /** Unpaid checks split off this order. */
+    checks: number;
     openedAt: string;
     waiterName: string;
   } | null;
+}
+
+export interface OrderLineModifier {
+  id: string;
+  group: string;
+  name: string;
+  price: number;
 }
 
 export interface OrderLine {
   id: string;
   /** null: an online item not on our menu. */
   itemId: string | null;
+  variantId: string | null;
+  /** With the variant: "Chicken biryani (Half)". */
   name: string;
   station: string;
   quantity: number;
+  /** Variant price + add-ons. */
   unitPrice: number;
   taxRateBps: number;
+  taxCode: string;
   note: string;
+  modifiers: OrderLineModifier[];
+  /** Combos: the dishes in it (the KOT lists them). */
+  parts: ComboPart[];
+  /** 0 = no course. */
+  course: number;
+  /** 0 = shared. */
+  seat: number;
+  /** Ordered by the guest from the table's QR code. */
+  guest: boolean;
+  /** Guest lines wait for a waiter before they can go to the kitchen. */
+  accepted: boolean;
+  /** Unit price × quantity. */
   amount: number;
+  /** Its share of the bill discount. */
+  discount: number;
+  taxable: number;
+  tax: number;
+  total: number;
+  /** As stored when the order last changed (CGST/SGST, IGST, VAT…). */
+  taxComponents: TaxAmount[];
   /** null: not sent to the kitchen yet. */
   kotId: string | null;
   kotNumber: number | null;
@@ -143,9 +267,26 @@ export interface OrderLine {
 export interface RestaurantPayment {
   id: string;
   method: PaymentMethod | "online";
+  /** Towards the bill (cash may be more: see change). */
   amount: number;
+  /** On top, for the staff; not revenue. */
+  tip: number;
+  change: number;
   reference: string;
   createdAt: string;
+}
+
+/** A service or packaging charge, with its tax. */
+export interface OrderCharge {
+  kind: "service" | "packaging";
+  name: string;
+  /** Service charge rate. */
+  rateBps: number;
+  taxCode: string;
+  taxable: number;
+  tax: number;
+  total: number;
+  taxComponents: TaxAmount[];
 }
 
 export interface OnlineInfo {
@@ -182,16 +323,40 @@ export interface RestaurantOrder {
   covers: number;
   /** Online orders stay "open" until completed (paid on the platform); see online.status. */
   status: RestaurantOrderStatus;
-  customer: { name: string; phone: string; address: string };
+  /** A core customer: B2B bill with their tax ID, "account" payments, place of supply. */
+  customerId: string | null;
+  /** taxId and region come from the linked customer. */
+  customer: { name: string; phone: string; address: string; taxId: string; region: string };
   note: string;
   discountBps: number;
   subtotal: number;
   discount: number;
+  /** Lines and charges. */
   tax: number;
+  /** Service and packaging charges with their tax (in total). */
+  chargesTotal: number;
+  charges: OrderCharge[];
+  serviceChargeBps: number;
+  roundOff: number;
   total: number;
   paid: number;
   change: number;
+  /** On top of the bill, not revenue. */
+  tips: number;
   balance: number;
+  /** Given when the bill is first printed, e.g. "MAIN/00042"; "" before. */
+  invoiceNo: string;
+  sellerRegion: string;
+  placeOfSupply: string;
+  interRegion: boolean;
+  /** Tax by component over lines and charges, for the bill. */
+  taxSummary: TaxAmount[];
+  /** Set on a check split off another order. */
+  parentId: string | null;
+  mergedInto: string | null;
+  /** Checks split off this order. */
+  checks: { id: string; number: number; orderNo: string; status: RestaurantOrderStatus; total: number; paid: number }[];
+  pendingGuestLines: number;
   cancelReason: string;
   waiterName: string;
   lines: OrderLine[];
@@ -204,10 +369,20 @@ export interface RestaurantOrder {
 }
 
 export interface OrderLineInput {
+  /** Optional client UUID: sending the same line again adds nothing (offline replays). */
+  id?: string;
   itemId: string;
+  /** Required for dishes with variants. */
+  variantId?: string;
+  /** Add-on IDs, within each group's min/max. */
+  addons?: string[];
   quantity: number;
-  /** "less spicy", add-ons… printed on the KOT. */
+  /** "less spicy"… printed on the KOT. */
   note?: string;
+  /** 0 = none; "fire course N" sends course N. */
+  course?: number;
+  /** 0 = shared; split by seat uses it. */
+  seat?: number;
 }
 
 export interface RestaurantOrderInput {
@@ -217,6 +392,8 @@ export interface RestaurantOrderInput {
   /** Dine-in: a free table (409 if it has a running order). */
   tableId?: string;
   covers?: number;
+  /** A core customer (CustomerPicker). */
+  customerId?: string;
   customer?: { name?: string; phone?: string; address?: string };
   note?: string;
   lines?: OrderLineInput[];
@@ -231,8 +408,18 @@ export interface KOT {
   channel: string;
   tableName: string | null;
   station: string;
+  /** 0 = no course. */
+  course: number;
   status: KOTStatus;
-  lines: { name: string; quantity: number; note: string; voided: boolean }[];
+  lines: {
+    name: string;
+    quantity: number;
+    note: string;
+    modifiers: OrderLineModifier[];
+    parts: ComboPart[];
+    seat: number;
+    voided: boolean;
+  }[];
   createdAt: string;
   updatedAt: string;
 }
@@ -310,5 +497,190 @@ export interface OnlineJob {
   lastError: string;
   runAfter: string;
   doneAt: string | null;
+  createdAt: string;
+}
+
+// Billing rules, invoices, splitting -----------------------------------------------------------------------------
+
+export interface RestaurantSettings {
+  /** % of the food's value before tax, in basis points (1000 = 10%); 0 = none. */
+  serviceChargeBps: number;
+  serviceChargeTypes: ("dine_in" | "takeaway" | "delivery")[];
+  /** A core tax rate for the service charge; "" = not taxed. */
+  serviceChargeTaxRateId: string;
+  serviceChargeTaxCode: string;
+  /** Bill discounts above this need a manager or a manager's PIN. */
+  discountApprovalBps: number;
+  /** Guests may order from the table's QR code. */
+  qrOrdering: boolean;
+}
+
+export interface InvoiceSeller {
+  name: string;
+  legalName: string;
+  taxId: string;
+  /** GSTIN, VAT No… */
+  taxIdLabel: string;
+  region: string;
+  address: string;
+  /** FSSAI licence in India. */
+  foodLicence: string;
+  storeName: string;
+  currency: string;
+}
+
+export interface RestaurantInvoice {
+  order: RestaurantOrder;
+  seller: InvoiceSeller;
+}
+
+export type SplitInput =
+  | { mode: "items"; checks: string[][] }
+  | { mode: "equal"; parts: number }
+  | { mode: "seat" };
+
+export interface TableQR {
+  tableId: string;
+  token: string;
+  /** /public/restaurant/qr/<token> on the API: the page guests open. */
+  path: string;
+}
+
+// Reservations and waitlist ---------------------------------------------------------------------------------------
+
+export type ReservationStatus = "booked" | "waiting" | "seated" | "cancelled" | "no_show";
+
+export interface Reservation {
+  id: string;
+  kind: "reservation" | "waitlist";
+  name: string;
+  phone: string;
+  partySize: number;
+  reservedFor: string | null;
+  /** Waitlist: minutes quoted. */
+  quotedWait: number | null;
+  tableId: string | null;
+  tableName: string | null;
+  status: ReservationStatus;
+  notes: string;
+  orderId: string | null;
+  seatedAt: string | null;
+  createdAt: string;
+  /** Waitlist: minutes waited so far. */
+  waiting: number;
+}
+
+export interface ReservationInput {
+  kind: "reservation" | "waitlist";
+  name: string;
+  phone?: string;
+  partySize: number;
+  /** RFC 3339; reservations only. */
+  reservedFor?: string;
+  quotedWait?: number;
+  tableId?: string;
+  notes?: string;
+  /** Updates: booked / waiting, cancelled, no_show. */
+  status?: ReservationStatus;
+}
+
+// Purchasing, prep, wastage, counts --------------------------------------------------------------------------------
+
+export interface PurchaseLine {
+  ingredientId: string;
+  name: string;
+  unit: IngredientUnit;
+  quantity: number;
+  unitCost: number;
+  amount: number;
+  /** Purchase orders: received so far. */
+  received: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  number: number;
+  /** "MAIN/PO/00001" */
+  poNo: string;
+  supplier: { id: string; name: string };
+  status: "open" | "partial" | "received" | "cancelled";
+  expectedOn: string | null;
+  note: string;
+  total: number;
+  lines: PurchaseLine[];
+  createdAt: string;
+}
+
+export interface PurchaseLineInput {
+  ingredientId: string;
+  quantity: number;
+  unitCost: number;
+}
+
+export interface GoodsReceipt {
+  id: string;
+  number: number;
+  /** "MAIN/GRN/00001" */
+  grnNo: string;
+  supplier: { id: string; name: string };
+  purchaseOrderId: string | null;
+  supplierBillNo: string;
+  subtotal: number;
+  tax: number;
+  total: number;
+  note: string;
+  lines: PurchaseLine[];
+  createdAt: string;
+}
+
+export interface Production {
+  id: string;
+  ingredientId: string;
+  name: string;
+  unit: IngredientUnit;
+  quantity: number;
+  /** Of the inputs used. */
+  cost: number;
+  note: string;
+  createdAt: string;
+}
+
+export type WasteReason = "spoiled" | "expired" | "overcooked" | "dropped" | "returned" | "staff_meal" | "other";
+
+export interface Wastage {
+  id: string;
+  ingredientId: string | null;
+  itemId: string | null;
+  name: string;
+  quantity: number;
+  reason: WasteReason;
+  cost: number;
+  note: string;
+  createdAt: string;
+}
+
+export interface WastageReport {
+  from: string;
+  to: string;
+  cost: number;
+  byReason: { key: string; count: number; cost: number }[];
+  byItem: { key: string; count: number; cost: number }[];
+  entries: Wastage[];
+}
+
+export interface StockCount {
+  id: string;
+  note: string;
+  varianceCost: number;
+  lines: {
+    ingredientId: string;
+    name: string;
+    unit: IngredientUnit;
+    expected: number;
+    counted: number;
+    /** counted − expected */
+    variance: number;
+    varianceCost: number;
+  }[];
   createdAt: string;
 }
