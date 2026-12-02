@@ -56,6 +56,8 @@ type Line struct {
 	KOTNumber     *int64       `json:"kotNumber"`
 	Voided        bool         `json:"voided"`
 	VoidReason    string       `json:"voidReason"`
+	// RefundedQuantity is how much of the line credit notes gave back (paid bills).
+	RefundedQuantity float64 `json:"refundedQuantity"`
 }
 
 type Payment struct {
@@ -147,6 +149,8 @@ type Order struct {
 	Change            int64        `json:"change"`
 	Tips              int64        `json:"tips"`         // on top of the bill, not revenue
 	PointsEarned      int64        `json:"pointsEarned"` // loyalty points the customer earned on it
+	Refunded          int64        `json:"refunded"`     // credit notes against this bill
+	Refunds           []RefundRef  `json:"refunds"`
 	Balance           int64        `json:"balance"`      // total − paid (≥ 0)
 	InvoiceNo         string       `json:"invoiceNo"`
 	SellerRegion      string       `json:"sellerRegion"`
@@ -184,7 +188,7 @@ const orderSelect = `SELECT o.id, o.store_id, o.number, st.code, o.type, o.chann
 	o.closed_at, c.provider, o.external_id, o.platform_order_id, o.online_status, o.payment_method, o.platform_total,
 	o.platform_charges, o.platform_discount, o.platform_tax, o.rider_status, o.rider_name, o.rider_phone,
 	o.customer_id, COALESCE(cu.tax_id, ''), COALESCE(cu.region, ''), o.invoice_no, o.charges, o.round_off, o.tips,
-	o.service_charge_bps, o.seller_region, o.place_of_supply, o.inter_region, o.parent_id, o.merged_into, o.points_earned,
+	o.service_charge_bps, o.seller_region, o.place_of_supply, o.inter_region, o.parent_id, o.merged_into, o.points_earned, o.refunded,
 	(SELECT COALESCE(o.prices_include_tax, b.prices_include_tax) FROM businesses b WHERE b.id = o.business_id)
 	FROM restaurant_orders o
 	JOIN stores st ON st.id = o.store_id
@@ -207,7 +211,7 @@ func scanOrder(row pgx.Row) (Order, error) {
 		&provider, &externalID, &on.PlatformOrderID, &onlineStatus, &on.PaymentMethod, &on.PlatformTotal,
 		&on.PlatformCharges, &on.PlatformDiscount, &on.PlatformTax, &on.Rider.Status, &on.Rider.Name, &on.Rider.Phone,
 		&o.CustomerID, &o.Customer.TaxID, &o.Customer.Region, &invoice, &o.ChargesTotal, &o.RoundOff, &o.Tips,
-		&o.ServiceChargeBps, &o.SellerRegion, &o.PlaceOfSupply, &o.InterRegion, &o.ParentID, &o.MergedInto, &o.PointsEarned, &o.includeTax)
+		&o.ServiceChargeBps, &o.SellerRegion, &o.PlaceOfSupply, &o.InterRegion, &o.ParentID, &o.MergedInto, &o.PointsEarned, &o.Refunded, &o.includeTax)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, apperr.ErrNotFound
 	}
@@ -262,10 +266,11 @@ func (s *Service) loadDetails(ctx context.Context, q querier, list []Order) erro
 		idx[list[i].ID], ids[i] = i, list[i].ID
 		list[i].Lines, list[i].KOTs, list[i].Payments = []Line{}, []KOTRef{}, []Payment{}
 		list[i].Charges, list[i].Checks, list[i].TaxSummary = []Charge{}, []CheckRef{}, []tax.Amount{}
+		list[i].Refunds = []RefundRef{}
 	}
 	rows, err := q.Query(ctx, `SELECT l.order_id, l.id, l.item_id, l.variant_id, l.name, l.station, l.quantity_milli, l.unit_price,
 		l.tax_rate_bps, l.tax_rate, l.tax_code, l.note, l.modifiers, l.parts, l.course, l.seat, l.guest, l.accepted, l.discount,
-		l.taxable, l.tax, l.total, l.tax_components, l.kot_id, k.number, l.voided, l.void_reason
+		l.taxable, l.tax, l.total, l.tax_components, l.kot_id, k.number, l.voided, l.void_reason, l.refunded_quantity_milli
 		FROM restaurant_order_lines l LEFT JOIN restaurant_kots k ON k.id = l.kot_id
 		WHERE l.order_id = ANY($1::uuid[]) ORDER BY l.order_id, l.position`, ids)
 	if err != nil {
@@ -274,16 +279,16 @@ func (s *Service) loadDetails(ctx context.Context, q querier, list []Order) erro
 	for rows.Next() {
 		var oid string
 		var l Line
-		var m int64
+		var m, refunded int64
 		var rate, mods, parts, comps []byte
 		var taxable, tx, total *int64
 		if err := rows.Scan(&oid, &l.ID, &l.ItemID, &l.VariantID, &l.Name, &l.Station, &m, &l.UnitPrice, &l.TaxRateBps, &rate,
 			&l.TaxCode, &l.Note, &mods, &parts, &l.Course, &l.Seat, &l.Guest, &l.Accepted, &l.Discount, &taxable, &tx, &total,
-			&comps, &l.KOTID, &l.KOTNumber, &l.Voided, &l.VoidReason); err != nil {
+			&comps, &l.KOTID, &l.KOTNumber, &l.Voided, &l.VoidReason, &refunded); err != nil {
 			rows.Close()
 			return err
 		}
-		l.Quantity, l.Amount = qty.FromMilli(m), qty.Amount(l.UnitPrice, m)
+		l.Quantity, l.Amount, l.RefundedQuantity = qty.FromMilli(m), qty.Amount(l.UnitPrice, m), qty.FromMilli(refunded)
 		l.Modifiers, l.Parts, l.TaxComponents = []Modifier{}, []LinePart{}, []tax.Amount{}
 		_ = json.Unmarshal(mods, &l.Modifiers)
 		_ = json.Unmarshal(parts, &l.Parts)
@@ -383,7 +388,10 @@ func (s *Service) loadDetails(ctx context.Context, q querier, list []Order) erro
 		}
 		list[idx[oid]].Payments = append(list[idx[oid]].Payments, p)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return loadRefundRefs(ctx, q, list, idx, ids)
 }
 
 func (s *Service) order(ctx context.Context, q querier, storeID, id string) (Order, error) {

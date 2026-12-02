@@ -22,10 +22,15 @@ var _ module.Reporter = (*Module)(nil)
 // channel (dine_in, takeaway, delivery, online), the waiter, the customer's tax ID and place of supply. A line's
 // cost is its recipe at the ingredients' current costs (food cost).
 func (m *Module) Documents(ctx context.Context, _ module.Querier, f module.ReportFilter) ([]module.Document, error) {
-	return m.svc.documents(ctx, f, "")
+	docs, err := m.svc.documents(ctx, f, "")
+	if err != nil {
+		return nil, err
+	}
+	notes, err := m.svc.creditNotes(ctx, f, "")
+	return append(docs, notes...), err
 }
 
-// The core finds one paid order (e-invoices, accounting links) without a date range.
+// The core finds one paid order or credit note (e-invoices, accounting links) without a date range.
 var _ module.DocumentFinder = (*Module)(nil)
 
 func (m *Module) Document(ctx context.Context, _ module.Querier, businessID, id string) (module.Document, error) {
@@ -36,10 +41,15 @@ func (s *Service) document(ctx context.Context, businessID, id string) (module.D
 	if !apperr.IsUUID(id) {
 		return module.Document{}, apperr.ErrNotFound
 	}
-	docs, err := s.documents(ctx, module.ReportFilter{BusinessID: businessID, From: time.Unix(0, 0), To: time.Now().AddDate(100, 0, 0)},
-		strings.ToLower(id))
+	f := module.ReportFilter{BusinessID: businessID, From: time.Unix(0, 0), To: time.Now().AddDate(100, 0, 0)}
+	docs, err := s.documents(ctx, f, strings.ToLower(id))
 	if err != nil {
 		return module.Document{}, err
+	}
+	if len(docs) == 0 {
+		if docs, err = s.creditNotes(ctx, f, strings.ToLower(id)); err != nil {
+			return module.Document{}, err
+		}
 	}
 	if len(docs) == 0 {
 		return module.Document{}, apperr.ErrNotFound
@@ -192,6 +202,79 @@ func (s *Service) documents(ctx context.Context, f module.ReportFilter, orderID 
 		}
 		d := &docs[idx[oid]]
 		d.Payments = append(d.Payments, p)
+	}
+	return docs, rows.Err()
+}
+
+// creditNotes lists refunds made in [From, To) as credit notes (only refundID when not ""): the lines and charges
+// given back with their tax components, the refund's round-off and method, against the bill's invoice number.
+// Food isn't returned, so a credit note carries no cost.
+func (s *Service) creditNotes(ctx context.Context, f module.ReportFilter, refundID string) ([]module.Document, error) {
+	rows, err := s.pool.Query(ctx, `SELECT r.id, r.store_id, st.code, r.number, o.invoice_no, o.number, r.created_at, COALESCE(r.user_id::text, ''),
+		o.type, COALESCE(o.customer_id::text, ''), o.customer_name, COALESCE(cu.tax_id, ''), o.place_of_supply, o.seller_region,
+		r.round_off, r.amount, r.method
+		FROM restaurant_refunds r JOIN restaurant_orders o ON o.id = r.order_id JOIN stores st ON st.id = r.store_id
+		LEFT JOIN customers cu ON cu.id = o.customer_id
+		WHERE r.business_id = $1 AND r.created_at >= $2 AND r.created_at < $3
+		AND (COALESCE(cardinality($4::uuid[]), 0) = 0 OR r.store_id = ANY($4::uuid[])) AND ($5 = '' OR r.id::text = $5)
+		ORDER BY r.created_at`, f.BusinessID, f.From, f.To, f.StoreIDs, refundID)
+	if err != nil {
+		return nil, err
+	}
+	var docs []module.Document
+	idx := map[string]int{}
+	var ids []string
+	for rows.Next() {
+		var d module.Document
+		var code, method string
+		var number, orderNo int64
+		var invoice *int64
+		if err := rows.Scan(&d.ID, &d.StoreID, &code, &number, &invoice, &orderNo, &d.Date, &d.StaffID, &d.Channel, &d.CustomerID,
+			&d.CustomerName, &d.CustomerTaxID, &d.PlaceOfSupply, &d.SellerRegion, &d.RoundOff, &d.Total, &method); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.Module, d.Kind, d.No = ID, "credit_note", creditNoteNo(code, number)
+		d.OriginalNo = fmt.Sprintf("%s-%04d", code, orderNo)
+		if invoice != nil {
+			d.OriginalNo = invoiceNo(code, *invoice)
+		}
+		if d.PlaceOfSupply == "" {
+			d.PlaceOfSupply = d.SellerRegion
+		}
+		d.Lines, d.Payments = []module.DocLine{}, []module.DocPayment{{Method: method, Amount: d.Total}}
+		idx[d.ID] = len(docs)
+		ids = append(ids, d.ID)
+		docs = append(docs, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(docs) == 0 {
+		return docs, err
+	}
+	rows, err = s.pool.Query(ctx, `SELECT rl.refund_id, COALESCE(l.item_id::text, ''), rl.name, COALESCE(c.name, CASE WHEN rl.charge_kind IS NULL
+		THEN '' ELSE 'Charges' END), rl.tax_code, rl.quantity_milli, l.quantity_milli, rl.taxable, rl.tax, rl.amount, rl.components
+		FROM restaurant_refund_lines rl LEFT JOIN restaurant_order_lines l ON l.id = rl.line_id
+		LEFT JOIN restaurant_items i ON i.id = l.item_id LEFT JOIN restaurant_categories c ON c.id = i.category_id
+		WHERE rl.refund_id = ANY($1::uuid[]) ORDER BY rl.refund_id, rl.position`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid string
+		var l module.DocLine
+		var lineQty *int64
+		var comps []byte
+		if err := rows.Scan(&rid, &l.ItemID, &l.Name, &l.Category, &l.TaxCode, &l.QtyMilli, &lineQty, &l.Taxable, &l.Tax, &l.Total, &comps); err != nil {
+			return nil, err
+		}
+		l.Unit = "each"
+		if l.QtyMilli == 0 && lineQty == nil {
+			l.QtyMilli = 1000 // a charge
+		}
+		_ = json.Unmarshal(comps, &l.Components)
+		d := &docs[idx[rid]]
+		d.Lines = append(d.Lines, l)
 	}
 	return docs, rows.Err()
 }

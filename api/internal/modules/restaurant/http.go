@@ -333,6 +333,23 @@ func (h *handlers) register(r module.Routes) {
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 
+	// Refunds of paid bills (credit notes).
+	p.POST("/orders/:oid/refunds", func(c *gin.Context) {
+		var in RefundInput
+		if bind(c, &in) {
+			v, err := s.Refund(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/refunds", func(c *gin.Context) {
+		v, err := s.Refunds(c.Request.Context(), uid(c), c.Param("sid"), c.Query("date"), c.Query("orderId"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.GET("/refunds/:rid", func(c *gin.Context) {
+		v, err := s.CreditNote(c.Request.Context(), uid(c), c.Param("sid"), c.Param("rid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+
 	// Buying ingredients (core can_purchase).
 	p.GET("/purchase-orders", func(c *gin.Context) {
 		v, err := s.PurchaseOrders(c.Request.Context(), uid(c), c.Param("sid"), c.Query("status"))
