@@ -28,7 +28,7 @@ func (s *Service) documents(ctx context.Context, f module.ReportFilter) ([]modul
 		o.charges, o.round_off, o.total
 		FROM restaurant_orders o JOIN stores st ON st.id = o.store_id LEFT JOIN customers cu ON cu.id = o.customer_id
 		WHERE o.business_id = $1 AND o.status = 'paid' AND o.closed_at >= $2 AND o.closed_at < $3
-		AND (cardinality($4::uuid[]) = 0 OR o.store_id = ANY($4::uuid[]))
+		AND (COALESCE(cardinality($4::uuid[]), 0) = 0 OR o.store_id = ANY($4::uuid[]))
 		ORDER BY o.closed_at`, f.BusinessID, f.From, f.To, f.StoreIDs)
 	if err != nil {
 		return nil, err

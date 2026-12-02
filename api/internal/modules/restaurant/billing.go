@@ -49,7 +49,7 @@ func (s *Service) recalc(ctx context.Context, tx pgx.Tx, orderID string) error {
 		discount int64
 		res      tax.Result
 	}
-	rows, err := tx.Query(ctx, `SELECT id, quantity_milli, unit_price, tax_rate_bps, tax_rate, packaging
+	rows, err := tx.Query(ctx, `SELECT id, quantity_milli, unit_price, tax_rate_bps, tax_rate, packaging, tax_code
 		FROM restaurant_order_lines WHERE order_id = $1 AND NOT voided ORDER BY position`, orderID)
 	if err != nil {
 		return err
@@ -63,7 +63,8 @@ func (s *Service) recalc(ctx context.Context, tx pgx.Tx, orderID string) error {
 		var m, price, packaging int64
 		var bps int
 		var rate []byte
-		if err := rows.Scan(&id, &m, &price, &bps, &rate, &packaging); err != nil {
+		var code string
+		if err := rows.Scan(&id, &m, &price, &bps, &rate, &packaging, &code); err != nil {
 			rows.Close()
 			return err
 		}
@@ -77,6 +78,9 @@ func (s *Service) recalc(ctx context.Context, tx pgx.Tx, orderID string) error {
 			p := tax.Compute(qty.Amount(packaging, m), r, includeTax, inter)
 			pack.Taxable, pack.Tax, pack.Total = pack.Taxable+p.Taxable, pack.Tax+p.Tax, pack.Total+p.Total
 			pack.TaxComponents = tax.Add(pack.TaxComponents, p.Components)
+			if pack.TaxCode == "" {
+				pack.TaxCode = code // packaging goes with the food it holds
+			}
 		}
 	}
 	rows.Close()
