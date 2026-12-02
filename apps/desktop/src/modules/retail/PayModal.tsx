@@ -4,7 +4,7 @@ import { Modal } from "../../components/Modal";
 import { money } from "../../lib/format";
 import { methodLabel } from "../../lib/receipt";
 
-const METHODS: PaymentMethod[] = ["cash", "card", "upi", "other"];
+const BASE_METHODS: PaymentMethod[] = ["cash", "card", "upi", "other"];
 
 /** Round cash suggestions: the next multiples of common notes above the amount due. */
 function quickCash(due: number, currency: string): number[] {
@@ -24,13 +24,21 @@ export function PayModal({
   currency,
   onClose,
   onComplete,
+  account,
+  title,
+  completeLabel = "Complete sale",
 }: {
   total: number;
   currency: string;
   onClose: () => void;
+  /** The bill's customer when their credit left covers the total: offers "On account". */
+  account?: { name: string; creditLeft: number } | null;
+  title?: string;
+  completeLabel?: string;
   /** Returns an error message, or null when the sale went through (or was queued). */
   onComplete: (payments: PaymentInput[]) => Promise<string | null>;
 }) {
+  const METHODS: PaymentMethod[] = account && account.creditLeft >= total ? [...BASE_METHODS, "account"] : BASE_METHODS;
   const [payments, setPayments] = useState<PaymentInput[]>([]);
   const [method, setMethod] = useState<PaymentMethod>("cash");
   const paid = payments.reduce((s, p) => s + p.amount, 0);
@@ -88,7 +96,7 @@ export function PayModal({
     if (e.key === "Enter") {
       e.preventDefault();
       void complete();
-    } else if (e.altKey && /^[1-4]$/.test(e.key)) {
+    } else if (e.altKey && /^[1-5]$/.test(e.key) && METHODS[Number(e.key) - 1]) {
       e.preventDefault();
       setMethod(METHODS[Number(e.key) - 1]);
     }
@@ -96,7 +104,7 @@ export function PayModal({
 
   return (
     <Modal
-      title={`Payment — ${money(total, currency)}`}
+      title={`${title ?? "Payment"} — ${money(total, currency)}`}
       onClose={() => !busy && onClose()}
       wide
       footer={
@@ -105,7 +113,7 @@ export function PayModal({
             Add split payment
           </button>
           <button className="primary xl" onClick={() => void complete()} disabled={busy}>
-            {busy ? "Saving…" : `Complete sale (Enter)`}
+            {busy ? "Saving…" : `${completeLabel} (Enter)`}
           </button>
         </>
       }
@@ -140,6 +148,11 @@ export function PayModal({
               autoFocus
             />
           </label>
+          {method === "account" && account && (
+            <p className="muted small">
+              Goes on {account.name}'s account (credit left {money(account.creditLeft, currency)}).
+            </p>
+          )}
           {method === "cash" ? (
             <div className="quick-cash">
               {quick.map((v) => (

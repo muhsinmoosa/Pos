@@ -29,6 +29,8 @@ export function PaySheet({
   onClose,
   onComplete,
   busy,
+  accountCredit = 0,
+  title = "Payment",
 }: {
   visible: boolean;
   total: number;
@@ -36,7 +38,11 @@ export function PaySheet({
   onClose: () => void;
   onComplete: (payments: PaymentInput[]) => void;
   busy: boolean;
+  /** Credit left on the customer's account: "On account" is offered only when it covers the whole total. */
+  accountCredit?: number;
+  title?: string;
 }) {
+  const methods: PaymentMethod[] = accountCredit >= total && total > 0 ? [...METHODS, "account"] : METHODS;
   const [payments, setPayments] = useState<PaymentInput[]>([]);
   const [method, setMethod] = useState<PaymentMethod>("cash");
   const [amountText, setAmountText] = useState("");
@@ -82,7 +88,7 @@ export function PaySheet({
     <Modal visible={visible} animationType="slide" onRequestClose={onClose} supportedOrientations={["portrait", "landscape"]}>
       <SafeAreaView style={s.sheet}>
         <View style={s.sheetHeader}>
-          <H2>Payment</H2>
+          <H2>{title}</H2>
           <Button title="Cancel" variant="ghost" onPress={onClose} />
         </View>
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
@@ -108,7 +114,7 @@ export function PaySheet({
               </Row>
             ))}
 
-            <Chips options={METHODS} value={method} onChange={setMethod} labels={{ upi: "UPI" }} />
+            <Chips options={methods} value={method} onChange={setMethod} labels={{ upi: "UPI", account: "On account" }} />
             <Text style={s.label}>{method === "cash" ? "Cash tendered" : "Amount"}</Text>
             <TextInput
               value={amountText}
@@ -125,6 +131,7 @@ export function PaySheet({
                 ))}
               </View>
             ) : null}
+            {method === "account" ? <Text style={s.muted}>Added to what the customer owes ({m(accountCredit)} credit left).</Text> : null}
             {method === "card" || method === "upi" || method === "other" ? (
               <TextInput
                 value={reference}

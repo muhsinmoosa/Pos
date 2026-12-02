@@ -1,4 +1,4 @@
-import type { PaymentMethod } from "@pos/api-client";
+import type { RetailPaymentMethod } from "@pos/api-client";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ErrorBanner } from "../../components/Notices";
@@ -15,7 +15,7 @@ export function ReportsPage() {
   const m = (v: number) => money(v, currency);
   if (!store) return <div className="empty">Select a store.</div>;
   const d = r.data;
-  const methodTotal = d ? Object.values(d.byMethod).reduce((a, b) => a + b, 0) : 0;
+  const methodTotal = d ? Object.values(d.byMethod).reduce((a, b) => a + (b ?? 0), 0) : 0;
 
   return (
     <div className="page">
@@ -42,7 +42,8 @@ export function ReportsPage() {
               <h2>By payment method</h2>
               <table className="table compact">
                 <tbody>
-                  {(Object.keys(methodLabel) as PaymentMethod[]).map((k) => {
+                  {/* "Exchange" is returned goods paying for a new sale: shown only on days it happened. */}
+                  {(Object.keys(methodLabel) as RetailPaymentMethod[]).filter((k) => k !== "exchange" || d.byMethod[k]).map((k) => {
                     const v = d.byMethod[k] ?? 0;
                     return (
                       <tr key={k}>

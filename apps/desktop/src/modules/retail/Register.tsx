@@ -1,51 +1,112 @@
-import { estimateLine, parseMoney, toMoneyInput, type CatalogItem, type PaymentInput, type SaleInput } from "@pos/api-client";
+import {
+  ApiError,
+  parseMoney,
+  toMoneyInput,
+  type BillDiscount,
+  type CatalogItem,
+  type Customer,
+  type HeldBill,
+  type PaymentInput,
+  type Sale,
+  type SaleInput,
+} from "@pos/api-client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CustomerPicker, creditLeft } from "../../components/CustomerPicker";
 import { Modal } from "../../components/Modal";
-import { PrintButton, ReceiptView } from "../../components/Receipt";
+import { ErrorBanner } from "../../components/Notices";
 import { searchCatalog, useCatalog } from "./catalog";
 import { outbox } from "./outbox";
 import { api, errorMessage, isRetryable, uuid } from "../../lib/api";
-import { isFractionalUnit, money, qty, roundQty } from "../../lib/format";
-import { printReceipt, receiptFromSale, type ReceiptData } from "../../lib/receipt";
+import { isApprovalCancelled, useApproval } from "../../lib/approval";
+import { dateTime, isFractionalUnit, money, pct, qty, roundQty } from "../../lib/format";
 import { useSession } from "../../lib/session";
 import { readJSON, writeJSON } from "../../lib/storage";
+import { invoiceHtml, sellerNow } from "./invoice";
+import { DocPreview, PrintDocButton } from "./InvoiceView";
+import { printHtml } from "../../lib/receipt";
 import { PayModal } from "./PayModal";
+import {
+  aboveMrp,
+  baseQty,
+  estimateCart,
+  grossOf,
+  isParent,
+  lineInput,
+  newLine,
+  rateBpsOf,
+  resolveCode,
+  saleError,
+  unitPriceOf,
+  useTillSetup,
+  variantLabel,
+  type CartLine,
+  type Resolved,
+} from "./till";
+import { VariantPicker } from "./VariantPicker";
 
-export interface CartLine {
-  key: string;
-  item: CatalogItem;
-  quantity: number;
-  /** Line discount, minor units. */
-  discount: number;
+export type { CartLine } from "./till";
+
+/** The bill as the till keeps it (also what a held bill stores). */
+interface CartState {
+  lines: CartLine[];
+  customer: Customer | null;
+  bill: BillDiscount | null;
+  coupons: string[];
+  /** Recalled from hold: the sale finishes it. */
+  heldBillId: string | null;
 }
 
+const EMPTY: CartState = { lines: [], customer: null, bill: null, coupons: [], heldBillId: null };
 const cartKey = (sid: string) => `pos.cart.${sid}`;
 const AUTO_PRINT_KEY = "pos.autoPrint";
+
+/** Reads a stored or held cart (older tills stored just the lines array). */
+function toCart(v: unknown): CartState {
+  if (Array.isArray(v)) return { ...EMPTY, lines: v as CartLine[] };
+  if (v && typeof v === "object" && Array.isArray((v as CartState).lines)) return { ...EMPTY, ...(v as CartState) };
+  return EMPTY;
+}
 
 export function RegisterPage() {
   const { store, business, currency, pricesIncludeTax, me } = useSession();
   const sid = store?.id ?? null;
+  const bid = business?.id;
   const catalog = useCatalog(sid);
+  const { settings, rates } = useTillSetup(bid);
+  const approve = useApproval();
+  const qc = useQueryClient();
 
-  const [lines, setLines] = useState<CartLine[]>(() => (sid ? readJSON<CartLine[]>(cartKey(sid), []) : []));
+  const [cart, setCart] = useState<CartState>(() => (sid ? toCart(readJSON<unknown>(cartKey(sid), null)) : EMPTY));
+  const { lines, customer, bill, coupons } = cart;
+  const setLines = useCallback(
+    (f: (cur: CartLine[]) => CartLine[]) => setCart((c) => ({ ...c, lines: f(c.lines) })),
+    [],
+  );
   const [selected, setSelected] = useState(0);
   const [query, setQuery] = useState("");
   const [hi, setHi] = useState(0);
   const [flash, setFlash] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [weighItem, setWeighItem] = useState<CatalogItem | null>(null);
+  const [weigh, setWeigh] = useState<CatalogItem | null>(null);
+  const [variantOf, setVariantOf] = useState<{ item: CatalogItem; quantity?: number } | null>(null);
   const [paying, setPaying] = useState(false);
-  const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const [recalling, setRecalling] = useState(false);
+  const [done, setDone] = useState<{ sale: Sale; pending: boolean } | null>(null);
   const [autoPrint, setAutoPrint] = useState(() => readJSON<boolean>(AUTO_PRINT_KEY, false));
+  // One id per bill: a retried submit (after a PIN, or a lost answer) can't sell twice.
+  const saleId = useRef(uuid());
   const searchRef = useRef<HTMLInputElement>(null);
-  const modalOpen = paying || !!receipt || !!weighItem;
+  const modalOpen = paying || !!done || !!weigh || !!variantOf || picking || holding || recalling;
 
   // Cart survives restarts (per store).
   useEffect(() => {
-    setLines(sid ? readJSON<CartLine[]>(cartKey(sid), []) : []);
+    setCart(sid ? toCart(readJSON<unknown>(cartKey(sid), null)) : EMPTY);
   }, [sid]);
   useEffect(() => {
-    if (sid) writeJSON(cartKey(sid), lines.length ? lines : undefined);
-  }, [sid, lines]);
+    if (sid) writeJSON(cartKey(sid), cart.lines.length || cart.customer || cart.heldBillId ? cart : undefined);
+  }, [sid, cart]);
 
   const focusSearch = useCallback(() => {
     requestAnimationFrame(() => searchRef.current?.focus());
@@ -56,103 +117,170 @@ export function RegisterPage() {
 
   useEffect(() => {
     if (!flash) return;
-    const t = setTimeout(() => setFlash(null), 2500);
+    const t = setTimeout(() => setFlash(null), 3000);
     return () => clearTimeout(t);
   }, [flash]);
 
   const results = useMemo(() => searchCatalog(catalog.items, query), [catalog.items, query]);
   useEffect(() => setHi(0), [query]);
 
-  const estimates = useMemo(
-    () => lines.map((l) => estimateLine(l.item.storePrice, l.quantity, l.discount, l.item.taxRateBps, pricesIncludeTax)),
-    [lines, pricesIncludeTax],
-  );
-  const totals = useMemo(() => {
-    const t = { subtotal: 0, discount: 0, tax: 0, total: 0, items: 0 };
-    lines.forEach((l, i) => {
-      t.subtotal += estimates[i].gross;
-      t.discount += l.discount;
-      t.tax += estimates[i].tax;
-      t.total += estimates[i].total;
-      t.items += l.item.unit === "each" ? l.quantity : 1;
-    });
-    return t;
-  }, [lines, estimates]);
+  // The customer's latest balance (the cart keeps the one picked).
+  const cust = useQuery({
+    queryKey: ["customer", bid, customer?.id],
+    queryFn: () => api.customer(bid!, customer!.id),
+    enabled: !!bid && !!customer,
+  });
+  const liveCustomer = cust.data ?? customer;
 
-  const addItem = useCallback(
-    (item: CatalogItem, quantity = 1) => {
+  // Local estimate (offline), then the server's quote when it answers for this exact cart.
+  const estimate = useMemo(
+    () => estimateCart(lines, { rates, pricesIncludeTax, bill, roundTo: business?.roundTo }),
+    [lines, rates, pricesIncludeTax, bill, business?.roundTo],
+  );
+  const quoteInput = useMemo(
+    () =>
+      lines.length
+        ? {
+            lines: lines.map(lineInput),
+            customerId: customer?.id,
+            billDiscount: bill ?? undefined,
+            couponCodes: coupons.length ? coupons : undefined,
+          }
+        : null,
+    [lines, customer?.id, bill, coupons],
+  );
+  const quoteKey = JSON.stringify(quoteInput);
+  const [quoted, setQuoted] = useState<{ key: string; sale: Sale | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!quoteInput || !sid) return;
+    let stale = false;
+    const t = setTimeout(() => {
+      api.retail.quote(sid, quoteInput).then(
+        (sale) => !stale && setQuoted({ key: quoteKey, sale, error: null }),
+        // Offline: keep the estimate. A 4xx (bad coupon, expired stock…) is worth showing.
+        (e) => !stale && setQuoted({ key: quoteKey, sale: null, error: e instanceof ApiError ? errorMessage(e) : null }),
+      );
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey, sid]);
+  const current = quoted?.key === quoteKey ? quoted : null;
+  const quote = current?.sale && current.sale.lines.length === lines.length ? current.sale : null;
+
+  const totals = quote
+    ? { subtotal: quote.subtotal, discount: quote.discount, tax: quote.tax, roundOff: quote.roundOff, total: quote.total }
+    : estimate;
+  const items = lines.reduce((s, l) => s + (l.item.unit === "each" ? baseQty(l) : 1), 0);
+  // Offline the till can only guess whether the discounts need a manager (the server decides when it syncs).
+  const discountBps = estimate.subtotal ? Math.round((estimate.discount * 10000) / estimate.subtotal) : 0;
+  const needsPin = quote ? !!quote.needsApproval : !!settings && discountBps > settings.discountApprovalBps;
+  const left = liveCustomer && liveCustomer.creditLimit > 0 ? creditLeft(liveCustomer) : 0;
+
+  const addLine = useCallback(
+    (line: CartLine) => {
       setLines((cur) => {
-        const idx = cur.findIndex((l) => l.item.id === item.id && !isFractionalUnit(item.unit));
+        const idx = line.scanCode
+          ? -1
+          : cur.findIndex(
+              (l) => l.item.id === line.item.id && !l.scanCode && (l.pack?.id ?? null) === (line.pack?.id ?? null) && !isFractionalUnit(l.item.unit),
+            );
         if (idx >= 0) {
           const next = [...cur];
-          next[idx] = { ...next[idx], quantity: roundQty(next[idx].quantity + quantity) };
+          next[idx] = { ...next[idx], quantity: roundQty(next[idx].quantity + line.quantity) };
           setSelected(idx);
           return next;
         }
         setSelected(cur.length);
-        return [...cur, { key: uuid(), item, quantity: roundQty(quantity), discount: 0 }];
+        return [...cur, line];
       });
-      setFlash({ kind: "ok", text: `${item.name} — ${money(item.storePrice, currency)}` });
+      const it = line.item;
+      const notes: string[] = [];
+      if (aboveMrp(it)) notes.push(`price is above MRP ${money(it.mrp!, currency)}`);
+      if (it.expiredStock > 0 && it.stock - it.expiredStock <= 0) notes.push("only expired stock left");
+      else if (it.expiredStock > 0) notes.push(`${qty(it.expiredStock, it.unit)} expired in stock`);
+      setFlash(
+        notes.length
+          ? { kind: "error", text: `${it.name}: ${notes.join("; ")}` }
+          : { kind: "ok", text: `${it.name}${line.pack && line.pack.packSize > 1 ? ` (${line.pack.label || `pack of ${line.pack.packSize}`})` : ""} — ${money(unitPriceOf(line), currency)}` },
+      );
     },
-    [currency],
+    [currency, setLines],
   );
 
-  /** Adds an item, asking for the weight of loose (kg/l) items unless a quantity was typed (e.g. "1.25*code"). */
+  /** Adds an item: parents ask for a variant, loose (kg/l) items ask for the weight unless a quantity was typed. */
   const pick = useCallback(
     (item: CatalogItem, quantity?: number) => {
       setQuery("");
-      if (quantity == null && isFractionalUnit(item.unit)) setWeighItem(item);
-      else addItem(item, quantity ?? 1);
+      if (isParent(item)) setVariantOf({ item, quantity });
+      else if (quantity == null && isFractionalUnit(item.unit)) setWeigh(item);
+      else addLine(newLine({ item, pack: null }, quantity ?? 1));
     },
-    [addItem],
+    [addLine],
   );
+
+  const addResolved = (r: Resolved, mult?: number) => {
+    setQuery("");
+    if (r.scanCode) {
+      if (!r.quantity) return setFlash({ kind: "error", text: "Can't read the weight on that label" });
+      return addLine(newLine(r));
+    }
+    if (r.pack) return addLine(newLine(r, mult ?? 1));
+    pick(r.item, mult);
+  };
 
   const submitSearch = async () => {
     const raw = query.trim();
-    if (!raw) return;
+    if (!raw || !sid) return;
     const m = raw.match(/^(\d+(?:\.\d{1,3})?)\s*\*\s*(.+)$/);
     const mult = m ? Number(m[1]) : undefined;
     const code = (m ? m[2] : raw).trim();
-    const exact = catalog.byBarcode.get(code) ?? catalog.bySku.get(code.toLowerCase());
-    if (exact) return pick(exact, mult);
+    // A list item highlighted by the arrow keys wins over a typed name.
+    if (!m && results.length && hi > 0) return pick(results[hi]);
+    const local = await resolveCode(code, catalog, settings, null);
+    if (local) return addResolved(local, mult);
     const list = m ? searchCatalog(catalog.items, code) : results;
     if (list.length && (list.length === 1 || !m)) return pick(list[Math.min(hi, list.length - 1)], mult);
-    // Not in the local cache: ask the server (new product since the last sync).
-    if (sid && /^\S+$/.test(code)) {
-      try {
-        const page = await api.retail.catalog(sid, { barcode: code, limit: 1 });
-        if (page.items[0]) return pick(page.items[0], mult);
-      } catch {
-        /* offline: fall through */
-      }
+    // Not in the local cache (new since the last sync, or a label only the server reads): ask it.
+    try {
+      const r = await resolveCode(code, catalog, settings, sid);
+      if (r) return addResolved(r, mult);
+    } catch (e) {
+      setQuery("");
+      return setFlash({ kind: "error", text: errorMessage(e) });
     }
     setFlash({ kind: "error", text: `No product for “${code}”` });
     setQuery("");
   };
 
-  const updateLine = (i: number, patch: Partial<CartLine>) =>
-    setLines((cur) => cur.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const updateLine = (i: number, patch: Partial<CartLine>) => setLines((cur) => cur.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const removeLine = (i: number) => {
     setLines((cur) => cur.filter((_, j) => j !== i));
     setSelected((s) => Math.max(0, Math.min(s, lines.length - 2)));
   };
   const step = (i: number, dir: 1 | -1) => {
     const l = lines[i];
-    if (!l) return;
-    const inc = isFractionalUnit(l.item.unit) ? 0.1 : 1;
+    if (!l || l.scanCode) return;
+    const inc = isFractionalUnit(l.item.unit) && !l.pack ? 0.1 : 1;
     const q = roundQty(l.quantity + dir * inc);
     if (q <= 0) removeLine(i);
     else updateLine(i, { quantity: q });
   };
 
-  const clearCart = useCallback(() => {
-    if (!lines.length) return;
-    if (lines.length > 1 && !confirm("Clear the whole cart?")) return;
-    setLines([]);
+  const resetCart = useCallback(() => {
+    setCart(EMPTY);
     setSelected(0);
-  }, [lines.length]);
+    saleId.current = uuid();
+  }, []);
+  const clearCart = useCallback(() => {
+    if (!lines.length && !customer) return;
+    if (lines.length > 1 && !confirm(cart.heldBillId ? "Clear this recalled bill? It is no longer on hold." : "Clear the whole cart?")) return;
+    resetCart();
+  }, [lines.length, customer, cart.heldBillId, resetCart]);
 
-  // Global shortcuts: F2 search, F9 pay, Esc clear.
+  // Global shortcuts: F2 search, F4 customer, F8 hold, F9 pay, Esc clear.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (modalOpen) return;
@@ -160,6 +288,13 @@ export function RegisterPage() {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
+      } else if (e.key === "F4") {
+        e.preventDefault();
+        setPicking(true);
+      } else if (e.key === "F8") {
+        e.preventDefault();
+        if (lines.length) setHolding(true);
+        else setRecalling(true);
       } else if (e.key === "F9") {
         e.preventDefault();
         if (lines.length) setPaying(true);
@@ -195,70 +330,147 @@ export function RegisterPage() {
     }
   };
 
+  /** What the till prints for a sale that went to the outbox: its own estimate, no server snapshot. */
+  const offlineSale = (input: SaleInput, payments: PaymentInput[]): Sale => {
+    const seller = sellerNow(store!, business);
+    const paid = payments.reduce((s, p) => s + p.amount, 0);
+    return {
+      id: input.id,
+      storeId: store!.id,
+      number: 0,
+      receiptNo: `OFFLINE-${input.id.slice(0, 8).toUpperCase()}`,
+      status: "completed",
+      occurredAt: input.occurredAt!,
+      createdAt: input.occurredAt!,
+      cashierId: me.user.id,
+      cashierName: me.user.name || me.user.email,
+      customerId: customer?.id ?? null,
+      customerName: customer?.name ?? "",
+      customerPhone: customer?.phone ?? "",
+      customerTaxId: customer?.taxId ?? "",
+      placeOfSupply: customer?.region || seller.region,
+      interRegion: false,
+      seller,
+      note: "",
+      lines: lines.map((l, i) => {
+        const e = estimate.lines[i];
+        const rate = l.item.taxRateId ? rates?.find((r) => r.id === l.item.taxRateId) : undefined;
+        return {
+          id: l.key,
+          productId: l.item.id,
+          name: l.item.name,
+          sku: l.item.sku,
+          barcode: l.item.barcode,
+          unit: l.item.unit,
+          attributes: l.item.attributes ?? {},
+          quantity: baseQty(l),
+          unitPrice: l.item.storePrice,
+          pack: l.pack && l.pack.packSize > 1 ? { label: l.pack.label, size: l.pack.packSize, count: l.quantity, price: unitPriceOf(l) } : null,
+          mrp: l.item.mrp,
+          gross: e.gross,
+          promoDiscount: 0,
+          promotions: [],
+          discount: l.discount,
+          billDiscount: e.discount - l.discount,
+          taxRateBps: rateBpsOf(l.item, rates),
+          taxRateId: l.item.taxRateId,
+          taxRateName: rate?.name ?? "",
+          taxCode: l.item.taxCode ?? "",
+          taxable: e.total - e.tax,
+          tax: e.tax,
+          components: [],
+          total: e.total,
+          refundedQuantity: 0,
+        };
+      }),
+      subtotal: estimate.subtotal,
+      promoDiscount: 0,
+      billDiscount: estimate.billDiscount,
+      discount: estimate.discount,
+      tax: estimate.tax,
+      taxSummary: [],
+      roundOff: estimate.roundOff,
+      total: estimate.total,
+      paid,
+      change: Math.max(0, paid - estimate.total),
+      payments: payments.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference ?? "" })),
+      couponCodes: coupons,
+      approvedBy: null,
+      exchangeOf: null,
+      refunded: 0,
+      refunds: [],
+    };
+  };
+
   const completeSale = async (payments: PaymentInput[]): Promise<string | null> => {
     if (!sid || !store) return "No store selected";
     const input: SaleInput = {
-      id: uuid(),
-      lines: lines.map((l) => ({ productId: l.item.id, quantity: l.quantity, discount: l.discount || undefined })),
+      id: saleId.current,
+      lines: lines.map(lineInput),
       payments,
       occurredAt: new Date().toISOString(),
+      customerId: customer?.id,
+      billDiscount: bill ?? undefined,
+      couponCodes: coupons.length ? coupons : undefined,
+      heldBillId: cart.heldBillId ?? undefined,
     };
-    let r: ReceiptData;
+    let pin: string | undefined;
+    let result: { sale: Sale; pending: boolean };
     try {
-      const sale = await api.retail.createSale(sid, input);
-      r = receiptFromSale(sale, store, business);
+      const sale = await approve((p) => {
+        pin = p;
+        return api.retail.createSale(sid, p ? { ...input, approvalPin: p } : input);
+      }, "This bill's discount");
+      result = { sale, pending: false };
     } catch (e) {
-      if (!isRetryable(e)) return errorMessage(e);
+      if (isApprovalCancelled(e)) return "Manager approval cancelled.";
+      if (!isRetryable(e)) return saleError(e);
       // Server unreachable: keep the sale in the outbox (idempotent id) and give the customer a receipt.
-      outbox.enqueue(sid, input, errorMessage(e));
-      const paid = payments.reduce((s, p) => s + p.amount, 0);
-      r = {
-        storeName: store.name,
-        storeAddress: store.address,
-        storePhone: store.phone,
-        businessName: business?.name ?? "",
-        receiptNo: `OFFLINE-${input.id.slice(0, 8).toUpperCase()}`,
-        occurredAt: input.occurredAt!,
-        timezone: store.timezone,
-        cashierName: me.user.name || me.user.email,
-        currency,
-        lines: lines.map((l, i) => ({
-          name: l.item.name,
-          quantity: l.quantity,
-          unit: l.item.unit,
-          unitPrice: l.item.storePrice,
-          discount: l.discount,
-          tax: estimates[i].tax,
-          total: estimates[i].total,
-        })),
-        subtotal: totals.subtotal,
-        discount: totals.discount,
-        tax: totals.tax,
-        total: totals.total,
-        paid,
-        change: Math.max(0, paid - totals.total),
-        payments,
-        footer: business?.receiptFooter ?? "",
-        pricesIncludeTax,
-        pending: true,
-      };
+      const queued = { ...input, approvalPin: pin };
+      const preview = offlineSale(queued, payments);
+      outbox.enqueue(sid, queued, errorMessage(e), preview);
+      result = { sale: preview, pending: true };
     }
-    catalog.applySold(input.lines);
-    setLines([]);
-    setSelected(0);
+    catalog.applySold(lines.map((l) => ({ productId: l.item.id, quantity: baseQty(l) })));
+    if (customer) void qc.invalidateQueries({ queryKey: ["customer", bid, customer.id] });
+    resetCart();
     setPaying(false);
-    setReceipt(r);
-    if (autoPrint) printReceipt(r).catch((e) => setFlash({ kind: "error", text: errorMessage(e) }));
+    setDone(result);
+    if (autoPrint) printHtml(docHtml(result)).catch((e) => setFlash({ kind: "error", text: errorMessage(e) }));
     return null;
+  };
+
+  const docHtml = (d: { sale: Sale; pending: boolean }) =>
+    invoiceHtml(d.sale, { pending: d.pending, timezone: store?.timezone, storePhone: store?.phone, footer: business?.receiptFooter });
+
+  const recall = async (h: HeldBill) => {
+    if (!sid) return;
+    if (lines.length && !confirm("Replace the bill on the till with the held one?")) return;
+    try {
+      const got = await api.retail.recallBill(sid, h.id);
+      const c = toCart(got.cart);
+      // Prices and stock as they are now.
+      const byId = new Map(catalog.items.map((i) => [i.id, i]));
+      setCart({ ...c, lines: c.lines.map((l) => ({ ...l, item: byId.get(l.item.id) ?? l.item })), heldBillId: got.id });
+      saleId.current = uuid();
+      setRecalling(false);
+      setFlash({ kind: "ok", text: `Recalled ${got.label || "held bill"}` });
+    } catch (e) {
+      setFlash({ kind: "error", text: e instanceof ApiError && e.status === 404 ? "Another till already recalled that bill." : errorMessage(e) });
+      void qc.invalidateQueries({ queryKey: ["held-bills", sid] });
+    }
   };
 
   if (!store) return <div className="empty">No store yet. An owner can add one in Settings → Stores.</div>;
 
   return (
-    <div className="register" onMouseUp={(e) => {
-      const t = e.target as HTMLElement;
-      if (!modalOpen && !t.closest("input, select, textarea, button")) focusSearch();
-    }}>
+    <div
+      className="register"
+      onMouseUp={(e) => {
+        const t = e.target as HTMLElement;
+        if (!modalOpen && !t.closest("input, select, textarea, button")) focusSearch();
+      }}
+    >
       <section className="register-left">
         <div className="scan-bar">
           <input
@@ -273,15 +485,22 @@ export function RegisterPage() {
             spellCheck={false}
             aria-label="Scan or search"
           />
-          <span className={`sync-dot ${catalog.error ? "bad" : catalog.loading ? "busy" : "ok"}`} title={
-            catalog.error ? `Catalog sync failed: ${catalog.error}` : catalog.syncedAt ? `Catalog synced ${new Date(catalog.syncedAt).toLocaleTimeString()}` : "Syncing catalog…"
-          } />
+          <span
+            className={`sync-dot ${catalog.error ? "bad" : catalog.loading ? "busy" : "ok"}`}
+            title={
+              catalog.error
+                ? `Catalog sync failed: ${catalog.error}`
+                : catalog.syncedAt
+                  ? `Catalog synced ${new Date(catalog.syncedAt).toLocaleTimeString()}`
+                  : "Syncing catalog…"
+            }
+          />
           <span className="muted small">{catalog.items.length} items</span>
         </div>
         {flash && <div className={`flash ${flash.kind}`}>{flash.text}</div>}
         {query && (
           <ul className="results" role="listbox">
-            {results.length === 0 && <li className="muted">No matches. Press Enter to look up the barcode.</li>}
+            {results.length === 0 && <li className="muted">No matches. Press Enter to look up the code.</li>}
             {results.map((r, i) => (
               <li
                 key={r.id}
@@ -291,9 +510,16 @@ export function RegisterPage() {
                 onMouseEnter={() => setHi(i)}
                 onClick={() => pick(r)}
               >
-                <span className="r-name">{r.name}</span>
+                <span className="r-name">
+                  {r.name}
+                  {isParent(r) && <span className="badge">variants</span>}
+                </span>
                 <span className="muted small">{r.barcode || r.sku}</span>
-                <span className={`small ${r.stock <= 0 ? "error-text" : "muted"}`}>Stock {qty(r.stock, r.unit)}</span>
+                {isParent(r) ? (
+                  <span />
+                ) : (
+                  <span className={`small ${r.stock <= 0 ? "error-text" : "muted"}`}>Stock {qty(r.stock, r.unit)}</span>
+                )}
                 <span className="num">
                   {money(r.storePrice, currency)}
                   {r.unit !== "each" && <span className="muted small">/{r.unit}</span>}
@@ -307,7 +533,9 @@ export function RegisterPage() {
             <div className="cart-empty">
               <div className="big-icon">🛒</div>
               <p>Scan an item to start a sale.</p>
-              <p className="muted small">F2 search · F9 pay · Esc clear · ↑/↓ select line · +/− quantity · Del remove</p>
+              <p className="muted small">
+                F2 search · F4 customer · F8 hold/recall · F9 pay · Esc clear · ↑/↓ select line · +/− quantity · Del remove
+              </p>
             </div>
           ) : (
             <table className="cart-table">
@@ -326,7 +554,8 @@ export function RegisterPage() {
                   <CartRow
                     key={l.key}
                     line={l}
-                    total={estimates[i].total}
+                    total={quote ? quote.lines[i].total : estimate.lines[i].total}
+                    promotions={quote?.lines[i].promotions ?? []}
                     currency={currency}
                     selected={i === selected}
                     onSelect={() => setSelected(i)}
@@ -344,21 +573,66 @@ export function RegisterPage() {
       </section>
 
       <aside className="register-right">
+        <div className="row">
+          {customer ? (
+            <span className="chip">
+              {customer.name}
+              {left > 0 && <span className="muted small"> · credit {money(left, currency)}</span>}
+              <button className="chip-x" aria-label="Remove customer" onClick={() => setCart((c) => ({ ...c, customer: null }))}>
+                ×
+              </button>
+            </span>
+          ) : (
+            <button className="small" onClick={() => setPicking(true)}>
+              + Customer <kbd>F4</kbd>
+            </button>
+          )}
+          <div className="spacer" />
+          <button className="small" disabled={!lines.length} onClick={() => setHolding(true)}>
+            Hold
+          </button>
+          <button className="small" onClick={() => setRecalling(true)}>
+            Recall
+          </button>
+        </div>
+        {cart.heldBillId && <div className="muted small">Recalled from hold</div>}
+        <BillDiscountField bill={bill} currency={currency} onChange={(b) => setCart((c) => ({ ...c, bill: b }))} />
+        <CouponField coupons={coupons} onChange={(cs) => setCart((c) => ({ ...c, coupons: cs }))} />
         <dl className="totals big">
           <dt>Items</dt>
-          <dd>{qty(totals.items)}</dd>
+          <dd>{qty(items)}</dd>
           <dt>Subtotal</dt>
           <dd>{money(totals.subtotal, currency)}</dd>
+          {quote && quote.promoDiscount > 0 && (
+            <>
+              <dt>Offers</dt>
+              <dd>−{money(quote.promoDiscount, currency)}</dd>
+            </>
+          )}
           <dt>Discount</dt>
-          <dd>−{money(totals.discount, currency)}</dd>
+          <dd>−{money(totals.discount - (quote?.promoDiscount ?? 0), currency)}</dd>
+          {quote?.taxSummary.map((t) => (
+            <TaxRow key={`${t.name}${t.rateBps}`} label={`${t.name} ${pct(t.rateBps)}`} value={money(t.amount, currency)} />
+          ))}
           <dt>Tax{pricesIncludeTax ? " (incl.)" : ""}</dt>
           <dd>{money(totals.tax, currency)}</dd>
+          {totals.roundOff !== 0 && (
+            <>
+              <dt>Round off</dt>
+              <dd>
+                {totals.roundOff > 0 ? "+" : "−"}
+                {money(Math.abs(totals.roundOff), currency)}
+              </dd>
+            </>
+          )}
         </dl>
         <div className="grand-total">
           <span>Total</span>
           <strong>{money(totals.total, currency)}</strong>
         </div>
-        <p className="muted small">Estimate — the server confirms the final amount.</p>
+        {current?.error && <div className="banner error">{current.error}</div>}
+        {needsPin && lines.length > 0 && <div className="banner warn-text">These discounts need a manager's PIN at payment.</div>}
+        <p className="muted small">{quote ? "Priced by the server: offers, tax and round-off included." : "Estimate (offline) — the server confirms the final amount."}</p>
         <button className="pay-btn" disabled={!lines.length} onClick={() => setPaying(true)}>
           Pay <kbd>F9</kbd>
         </button>
@@ -372,7 +646,7 @@ export function RegisterPage() {
           <button className="pad-btn" disabled={!lines.length} onClick={() => removeLine(selected)}>
             Remove line
           </button>
-          <button className="pad-btn danger" disabled={!lines.length} onClick={clearCart}>
+          <button className="pad-btn danger" disabled={!lines.length && !customer} onClick={clearCart}>
             Clear <kbd>Esc</kbd>
           </button>
         </div>
@@ -389,48 +663,295 @@ export function RegisterPage() {
         </label>
       </aside>
 
-      {weighItem && (
+      {weigh && (
         <WeighModal
-          item={weighItem}
+          item={weigh}
           currency={currency}
-          onClose={() => setWeighItem(null)}
+          onClose={() => setWeigh(null)}
           onConfirm={(q) => {
-            addItem(weighItem, q);
-            setWeighItem(null);
+            addLine(newLine({ item: weigh, pack: null }, q));
+            setWeigh(null);
           }}
         />
       )}
-      {paying && (
-        <PayModal total={totals.total} currency={currency} onClose={() => setPaying(false)} onComplete={completeSale} />
+      {variantOf && sid && (
+        <VariantPicker
+          sid={sid}
+          parent={variantOf.item}
+          items={catalog.items}
+          currency={currency}
+          onClose={() => setVariantOf(null)}
+          onPick={(v) => {
+            const q = variantOf.quantity;
+            setVariantOf(null);
+            pick(v, q);
+          }}
+        />
       )}
-      {receipt && (
+      {picking && (
+        <CustomerPicker
+          onClose={() => setPicking(false)}
+          onPick={(c) => {
+            setCart((x) => ({ ...x, customer: c }));
+            setPicking(false);
+          }}
+        />
+      )}
+      {holding && sid && (
+        <HoldModal
+          sid={sid}
+          cart={cart}
+          total={totals.total}
+          onClose={() => setHolding(false)}
+          onHeld={() => {
+            setHolding(false);
+            resetCart();
+            setFlash({ kind: "ok", text: "Bill on hold. Recall it from any till of this store." });
+          }}
+        />
+      )}
+      {recalling && sid && <RecallModal sid={sid} currency={currency} timezone={store.timezone} onClose={() => setRecalling(false)} onRecall={recall} />}
+      {paying && (
+        <PayModal
+          total={totals.total}
+          currency={currency}
+          account={liveCustomer && left >= totals.total ? { name: liveCustomer.name, creditLeft: left } : null}
+          onClose={() => setPaying(false)}
+          onComplete={completeSale}
+        />
+      )}
+      {done && (
         <Modal
-          title={receipt.pending ? "Sale saved offline" : "Sale complete"}
-          onClose={() => setReceipt(null)}
+          title={done.pending ? "Sale saved offline" : "Sale complete"}
+          onClose={() => setDone(null)}
           footer={
             <>
-              <PrintButton r={receipt} />
-              <button className="primary lg" onClick={() => setReceipt(null)} autoFocus>
+              <PrintDocButton html={docHtml(done)} />
+              <button className="primary lg" onClick={() => setDone(null)} autoFocus>
                 New sale (Enter)
               </button>
             </>
           }
         >
-          {receipt.change > 0 && (
+          {done.sale.change > 0 && (
             <div className="change-due">
-              Change due <strong>{money(receipt.change, receipt.currency)}</strong>
+              Change due <strong>{money(done.sale.change, currency)}</strong>
             </div>
           )}
-          <ReceiptView r={receipt} />
+          <DocPreview html={docHtml(done)} title={done.sale.receiptNo} />
         </Modal>
       )}
     </div>
   );
 }
 
+function TaxRow({ label, value }: { label: string; value: string }) {
+  return (
+    <>
+      <dt className="muted small">{label}</dt>
+      <dd className="muted small">{value}</dd>
+    </>
+  );
+}
+
+/** Discount off the whole bill: an amount or a percent. */
+function BillDiscountField({
+  bill,
+  currency,
+  onChange,
+}: {
+  bill: BillDiscount | null;
+  currency: string;
+  onChange: (b: BillDiscount | null) => void;
+}) {
+  const [mode, setMode] = useState<"amount" | "percent">(bill?.percentBps ? "percent" : "amount");
+  const shown = (b: BillDiscount | null) =>
+    b?.percentBps ? String(b.percentBps / 100) : b?.amount ? toMoneyInput(b.amount, currency) : "";
+  const [text, setText] = useState(shown(bill));
+  useEffect(() => setText(shown(bill)), [bill]); // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = (m = mode, t = text) => {
+    if (!t.trim()) return onChange(null);
+    if (m === "percent") {
+      const bps = Math.round(Number(t) * 100);
+      if (!Number.isFinite(bps) || bps <= 0 || bps > 10000) return setText(shown(bill));
+      onChange({ percentBps: bps });
+    } else {
+      const a = parseMoney(t, currency);
+      if (!Number.isFinite(a) || a <= 0) return setText(shown(bill));
+      onChange({ amount: a });
+    }
+  };
+  return (
+    <div className="row">
+      <span className="small">Bill discount</span>
+      <div className="seg">
+        {(["amount", "percent"] as const).map((m) => (
+          <button
+            key={m}
+            className={`small${m === mode ? " active" : ""}`}
+            onClick={() => {
+              setMode(m);
+              if (text.trim()) commit(m);
+            }}
+          >
+            {m === "amount" ? currency : "%"}
+          </button>
+        ))}
+      </div>
+      <input
+        className="disc-input"
+        inputMode="decimal"
+        placeholder="0"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => commit()}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+        aria-label="Bill discount"
+      />
+    </div>
+  );
+}
+
+function CouponField({ coupons, onChange }: { coupons: string[]; onChange: (c: string[]) => void }) {
+  const [text, setText] = useState("");
+  const add = () => {
+    const c = text.trim();
+    if (c && !coupons.some((x) => x.toLowerCase() === c.toLowerCase())) onChange([...coupons, c]);
+    setText("");
+  };
+  return (
+    <div className="chips">
+      {coupons.map((c) => (
+        <span key={c} className="chip">
+          {c}
+          <button className="chip-x" aria-label={`Remove coupon ${c}`} onClick={() => onChange(coupons.filter((x) => x !== c))}>
+            ×
+          </button>
+        </span>
+      ))}
+      <input
+        className="disc-input"
+        placeholder="Coupon code"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && add()}
+        aria-label="Coupon code"
+      />
+      <button className="chip-add" disabled={!text.trim()} onClick={add}>
+        Apply
+      </button>
+    </div>
+  );
+}
+
+function HoldModal({
+  sid,
+  cart,
+  total,
+  onClose,
+  onHeld,
+}: {
+  sid: string;
+  cart: CartState;
+  total: number;
+  onClose: () => void;
+  onHeld: () => void;
+}) {
+  const [label, setLabel] = useState(cart.customer?.name ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const hold = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.retail.holdBill(sid, { label: label.trim() || undefined, cart: { ...cart, heldBillId: null }, total });
+      onHeld();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="Hold bill"
+      onClose={onClose}
+      footer={
+        <>
+          <button onClick={onClose}>Cancel</button>
+          <button className="primary" disabled={busy} onClick={() => void hold()}>
+            {busy ? "Holding…" : "Hold"}
+          </button>
+        </>
+      }
+    >
+      <label className="field">
+        <span>Label (customer name, trolley no.)</span>
+        <input autoFocus value={label} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void hold()} />
+      </label>
+      <p className="muted small">Held bills are kept on the server: any till of this store can recall it.</p>
+      <ErrorBanner error={error} />
+    </Modal>
+  );
+}
+
+function RecallModal({
+  sid,
+  currency,
+  timezone,
+  onClose,
+  onRecall,
+}: {
+  sid: string;
+  currency: string;
+  timezone: string;
+  onClose: () => void;
+  onRecall: (h: HeldBill) => Promise<void>;
+}) {
+  const held = useQuery({ queryKey: ["held-bills", sid], queryFn: () => api.retail.heldBills(sid) });
+  const [busy, setBusy] = useState<string | null>(null);
+  return (
+    <Modal title="Held bills" onClose={onClose} wide>
+      <ErrorBanner error={held.error} />
+      {held.isLoading && <p className="muted">Loading…</p>}
+      <table className="table compact">
+        <tbody>
+          {held.data?.map((h) => (
+            <tr key={h.id}>
+              <td className="strong">{h.label || "Bill"}</td>
+              <td className="muted">{dateTime(h.createdAt, timezone)}</td>
+              <td className="muted">{h.heldByName}</td>
+              <td className="num strong">{money(h.total, currency)}</td>
+              <td>
+                <button
+                  className="small primary"
+                  disabled={!!busy}
+                  onClick={async () => {
+                    setBusy(h.id);
+                    await onRecall(h);
+                    setBusy(null);
+                  }}
+                >
+                  {busy === h.id ? "Recalling…" : "Recall"}
+                </button>
+              </td>
+            </tr>
+          ))}
+          {held.data?.length === 0 && (
+            <tr>
+              <td className="empty">No bills on hold.</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </Modal>
+  );
+}
+
 function CartRow({
   line,
   total,
+  promotions,
   currency,
   selected,
   onSelect,
@@ -442,6 +963,7 @@ function CartRow({
 }: {
   line: CartLine;
   total: number;
+  promotions: { id: string; name: string; amount: number }[];
   currency: string;
   selected: boolean;
   onSelect: () => void;
@@ -451,7 +973,8 @@ function CartRow({
   onRemove: () => void;
   onDone: () => void;
 }) {
-  const frac = isFractionalUnit(line.item.unit);
+  const frac = isFractionalUnit(line.item.unit) && !line.pack;
+  const fixed = !!line.scanCode;
   const [qtyText, setQtyText] = useState(String(line.quantity));
   const [discText, setDiscText] = useState(line.discount ? toMoneyInput(line.discount, currency) : "");
   useEffect(() => setQtyText(String(line.quantity)), [line.quantity]);
@@ -468,8 +991,7 @@ function CartRow({
   };
   const commitDisc = () => {
     const d = discText.trim() ? parseMoney(discText, currency) : 0;
-    const gross = Math.round(line.item.storePrice * line.quantity);
-    if (!Number.isFinite(d) || d < 0 || d > gross) setDiscText(line.discount ? toMoneyInput(line.discount, currency) : "");
+    if (!Number.isFinite(d) || d < 0 || d > grossOf(line)) setDiscText(line.discount ? toMoneyInput(line.discount, currency) : "");
     else if (d !== line.discount) onDiscount(d);
   };
   const enterToCommit = (commit: () => void) => (e: React.KeyboardEvent) => {
@@ -478,37 +1000,58 @@ function CartRow({
       onDone();
     }
   };
+  const variant = variantLabel(line.item.attributes);
+  const packed = line.pack && line.pack.packSize > 1;
 
   return (
     <tr ref={ref} className={selected ? "selected" : ""} onClick={onSelect}>
       <td>
-        <div className="line-name">{line.item.name}</div>
+        <div className="line-name">
+          {line.item.name}
+          {variant && !line.item.name.includes(variant) && <span className="muted"> ({variant})</span>}
+          {packed && <span className="badge">{line.pack!.label || `pack of ${line.pack!.packSize}`}</span>}
+          {fixed && <span className="badge">scale label</span>}
+          {aboveMrp(line.item) && (
+            <span className="badge warn" title={`MRP ${money(line.item.mrp!, currency)}`}>
+              above MRP
+            </span>
+          )}
+        </div>
         <div className="muted small">{line.item.barcode || line.item.sku}</div>
+        {promotions.map((p) => (
+          <div key={p.id} className="ok-text small">
+            {p.name} −{money(p.amount, currency)}
+          </div>
+        ))}
       </td>
       <td className="num">
-        {money(line.item.storePrice, currency)}
-        {line.item.unit !== "each" && <span className="muted small">/{line.item.unit}</span>}
+        {money(unitPriceOf(line), currency)}
+        {packed ? <span className="muted small">/pack</span> : line.item.unit !== "each" && <span className="muted small">/{line.item.unit}</span>}
       </td>
       <td className="c">
-        <div className="qty-ctl">
-          <button className="qty-btn" onClick={() => onStep(-1)} aria-label="Decrease">
-            −
-          </button>
-          <input
-            className="qty-input"
-            inputMode="decimal"
-            value={qtyText}
-            onChange={(e) => setQtyText(e.target.value)}
-            onBlur={commitQty}
-            onKeyDown={enterToCommit(commitQty)}
-            onFocus={(e) => e.target.select()}
-            aria-label="Quantity"
-          />
-          <button className="qty-btn" onClick={() => onStep(1)} aria-label="Increase">
-            +
-          </button>
-        </div>
-        {frac && <div className="muted small">{line.item.unit}</div>}
+        {fixed ? (
+          <span>{qty(line.quantity, line.item.unit)}</span>
+        ) : (
+          <div className="qty-ctl">
+            <button className="qty-btn" onClick={() => onStep(-1)} aria-label="Decrease">
+              −
+            </button>
+            <input
+              className="qty-input"
+              inputMode="decimal"
+              value={qtyText}
+              onChange={(e) => setQtyText(e.target.value)}
+              onBlur={commitQty}
+              onKeyDown={enterToCommit(commitQty)}
+              onFocus={(e) => e.target.select()}
+              aria-label="Quantity"
+            />
+            <button className="qty-btn" onClick={() => onStep(1)} aria-label="Increase">
+              +
+            </button>
+          </div>
+        )}
+        {frac && !fixed && <div className="muted small">{line.item.unit}</div>}
       </td>
       <td className="num">
         <input
@@ -533,7 +1076,7 @@ function CartRow({
   );
 }
 
-function WeighModal({
+export function WeighModal({
   item,
   currency,
   onClose,

@@ -2,9 +2,14 @@ import type { AppModule } from "../types";
 import { InventoryPage } from "./Inventory";
 import { OutboxStatus, outboxSignOutWarning } from "./OutboxStatus";
 import { ProductsPage } from "./Products";
+import { PromotionsPage } from "./Promotions";
+import { PurchasingPage } from "./Purchasing";
 import { RegisterPage } from "./Register";
 import { ReportsPage } from "./Reports";
+import { RetailSettingsTab } from "./RetailSettings";
 import { SalesPage } from "./Sales";
+import { StockCountsPage } from "./StockCounts";
+import { TransfersPage } from "./Transfers";
 
 /** Retail: supermarkets, groceries and shops. Paths stay at the root (/register…) as before modules existed. */
 export const retailModule: AppModule = {
@@ -15,9 +20,14 @@ export const retailModule: AppModule = {
     { path: "register", element: <RegisterPage />, nav: { label: "Register", icon: "🛒" }, roles: ["cashier"] },
     { path: "sales", element: <SalesPage />, nav: { label: "Sales", icon: "🧾" }, roles: ["cashier"] },
     { path: "inventory", element: <InventoryPage />, nav: { label: "Inventory", icon: "📦" } },
+    { path: "stock-counts", element: <StockCountsPage />, nav: { label: "Stock counts", icon: "📋" }, roles: ["cashier"] },
+    { path: "transfers", element: <TransfersPage />, nav: { label: "Transfers", icon: "🚚" } },
+    { path: "purchasing", element: <PurchasingPage />, nav: { label: "Purchasing", icon: "📥" } },
     { path: "reports", element: <ReportsPage />, nav: { label: "Reports", icon: "📊" } },
     { path: "products", element: <ProductsPage />, nav: { label: "Products", icon: "🏷️" }, adminOnly: true },
+    { path: "promotions", element: <PromotionsPage />, nav: { label: "Promotions", icon: "🎁" }, adminOnly: true },
   ],
+  settings: { path: "retail", label: "Retail", element: <RetailSettingsTab /> },
   onboarding: {
     title: "Shop / Supermarket",
     icon: "🛒",

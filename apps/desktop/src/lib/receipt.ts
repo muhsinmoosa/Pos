@@ -1,4 +1,4 @@
-import type { Business, PaymentMethod, Sale, Store, Unit } from "@pos/api-client";
+import type { Business, RetailPaymentMethod, Sale, Store, Unit } from "@pos/api-client";
 import { money, qty } from "./format";
 
 /** What a receipt shows. Built from a server Sale, or locally for a sale still in the outbox. */
@@ -19,7 +19,7 @@ export interface ReceiptData {
   total: number;
   paid: number;
   change: number;
-  payments: { method: PaymentMethod; amount: number }[];
+  payments: { method: RetailPaymentMethod; amount: number }[];
   footer: string;
   pricesIncludeTax: boolean;
   pending: boolean;
@@ -58,7 +58,14 @@ export function receiptFromSale(sale: Sale, store: Store, business: Business | n
   };
 }
 
-export const methodLabel: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other", account: "On account" };
+export const methodLabel: Record<RetailPaymentMethod, string> = {
+  cash: "Cash",
+  card: "Card",
+  upi: "UPI",
+  other: "Other",
+  account: "On account",
+  exchange: "Exchange",
+};
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

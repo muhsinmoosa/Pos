@@ -10,5 +10,5 @@
     "outDir": ".test-build",
     "rootDir": "."
   },
-  "files": ["test/registry.test.ts"]
+  "files": ["test/registry.test.ts", "test/invoice.test.ts"]
 }

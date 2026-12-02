@@ -35,11 +35,11 @@ export function ReceiptScreen() {
           <H1>{formatMoney(r.change, currency)}</H1>
         </View>
       ) : null}
-      <ReceiptView r={r} store={store} business={business} />
+      <ReceiptView r={r} business={business} />
       <Row style={{ gap: space.sm }}>
-        <Button title="Share PDF" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptPdf(r, store, business))} />
-        <Button title="Share text" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptText(r, store, business))} />
-        <Button title="Print" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => printReceipt(r, store, business))} />
+        <Button title="Share PDF" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptPdf(r, business))} />
+        <Button title="Share text" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptText(r, business))} />
+        <Button title="Print" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => printReceipt(r, business))} />
       </Row>
       <Button title="New sale" big onPress={() => router.back()} />
     </ScrollView>
