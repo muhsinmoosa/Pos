@@ -288,3 +288,9 @@ func (s *Service) cleanPayments(p *PaymentSettings) error {
 	}
 	return nil
 }
+
+// Growth is the module-facing read of a business's growth settings (no permission check; inside a transaction
+// pass the tx): e.g. Loyalty.Enabled to offer "Pay with points", Payments.UPIVPA for the QR button.
+func (s *Service) Growth(ctx context.Context, q module.Querier, businessID string) (GrowthSettings, error) {
+	return s.growth(ctx, q, businessID)
+}

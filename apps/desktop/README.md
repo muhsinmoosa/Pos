@@ -109,6 +109,16 @@ in Pay: `Alt+1..4` method, `Enter` complete.
 picks the highlighted dish (`↑/↓`) · `F8` send KOT · `F9` bill · `Esc` clear the dish box · in Pay: `Alt+1..4` method,
 `Enter` take the payment.
 
+## Printers and devices
+
+Settings → Devices is saved per computer. Receipts and kitchen tickets print as ESC/POS to a network printer
+(raw TCP, port 9100) or a system printer (CUPS raw queue on Linux/macOS), or as HTML through the system print
+dialog (the fallback, and the only option in the browser and for Windows-only USB printers). The cash drawer opens
+through the receipt printer. The customer display is a second window, full screen on a second monitor
+(`#/customer-display`; a `BroadcastChannel` in the browser). The scale is read with Web Serial (Chromium's own
+serial support, so no native module); the main process picks the configured port in `select-serial-port`.
+Modules print through `src/lib/hardware/print.ts` and take UPI/card payments with `components/TakePayment.tsx`.
+
 ## Modules and roles
 
 `src/modules/registry.ts` lists the app modules (`MODULES`). Each is an `AppModule` (`src/modules/types.ts`):
