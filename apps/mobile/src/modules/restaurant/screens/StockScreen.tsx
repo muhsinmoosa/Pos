@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, Switch, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { IngredientMovement, MenuItem, StockCount, StockLine, StockReason, WastageReport, WasteReason } from "@pos/api-client";
+import type { IngredientMovement, MenuItem, RestaurantStockCount, StockLine, StockReason, WastageReport, WasteReason } from "@pos/api-client";
 import { api } from "../../../api";
 import { useStore } from "../../../session";
 import { errorMessage, showError } from "../../../errors";
@@ -486,7 +486,7 @@ function Count({ sid }: { sid: string }) {
   const [counted, setCounted] = useState<Record<string, string>>({});
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<StockCount | null>(null);
+  const [result, setResult] = useState<RestaurantStockCount | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {

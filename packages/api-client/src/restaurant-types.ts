@@ -601,7 +601,7 @@ export interface PurchaseLine {
   received: number;
 }
 
-export interface PurchaseOrder {
+export interface RestaurantPurchaseOrder {
   id: string;
   number: number;
   /** "MAIN/PO/00001" */
@@ -672,7 +672,7 @@ export interface WastageReport {
   entries: Wastage[];
 }
 
-export interface StockCount {
+export interface RestaurantStockCount {
   id: string;
   note: string;
   varianceCost: number;

@@ -2,7 +2,7 @@ import {
   parseMoney,
   toMoneyInput,
   type MenuItem,
-  type StockCount,
+  type RestaurantStockCount,
   type StockLine,
   type StockReason,
   type Table,
@@ -542,7 +542,7 @@ function CountTab() {
   const [counted, setCounted] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
   const [q, setQ] = useState("");
-  const [result, setResult] = useState<StockCount | null>(null);
+  const [result, setResult] = useState<RestaurantStockCount | null>(null);
   const [view, setView] = useState<string | null>(null);
   // Only filled rows go: what wasn't counted keeps its stock.
   const lines = Object.entries(counted)
@@ -662,7 +662,7 @@ function CountDialog({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 /** A count's lines: expected, counted, variance and its cost, with the total. */
-function CountLines({ count, title, onClose }: { count: StockCount; title?: string; onClose?: () => void }) {
+function CountLines({ count, title, onClose }: { count: RestaurantStockCount; title?: string; onClose?: () => void }) {
   const { m } = useOutlet();
   return (
     <div className={title ? "panel" : ""} style={title ? { marginBottom: 12 } : undefined}>

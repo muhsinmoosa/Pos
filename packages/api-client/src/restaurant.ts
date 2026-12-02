@@ -14,13 +14,13 @@ import type {
   MenuItemInput,
   Production,
   PurchaseLineInput,
-  PurchaseOrder,
+  RestaurantPurchaseOrder,
   Reservation,
   ReservationInput,
   RestaurantInvoice,
   RestaurantSettings,
   SplitInput,
-  StockCount,
+  RestaurantStockCount,
   TableQR,
   Wastage,
   WastageReport,
@@ -223,13 +223,13 @@ export class RestaurantClient {
     this.request<Reservation>("POST", this.s(sid, `/reservations/${id}/seat`), { tableId });
 
   // Buying ingredients (core can_purchase: managers, owners)
-  purchaseOrders = (sid: string, status?: PurchaseOrder["status"]) =>
-    this.request<PurchaseOrder[]>("GET", this.s(sid, "/purchase-orders", { status }));
-  purchaseOrder = (sid: string, id: string) => this.request<PurchaseOrder>("GET", this.s(sid, `/purchase-orders/${id}`));
+  purchaseOrders = (sid: string, status?: RestaurantPurchaseOrder["status"]) =>
+    this.request<RestaurantPurchaseOrder[]>("GET", this.s(sid, "/purchase-orders", { status }));
+  purchaseOrder = (sid: string, id: string) => this.request<RestaurantPurchaseOrder>("GET", this.s(sid, `/purchase-orders/${id}`));
   createPurchaseOrder = (sid: string, p: { supplierId: string; expectedOn?: string; note?: string; lines: PurchaseLineInput[] }) =>
-    this.request<PurchaseOrder>("POST", this.s(sid, "/purchase-orders"), p);
+    this.request<RestaurantPurchaseOrder>("POST", this.s(sid, "/purchase-orders"), p);
   cancelPurchaseOrder = (sid: string, id: string) =>
-    this.request<PurchaseOrder>("POST", this.s(sid, `/purchase-orders/${id}/cancel`));
+    this.request<RestaurantPurchaseOrder>("POST", this.s(sid, `/purchase-orders/${id}/cancel`));
   goodsReceipts = (sid: string) => this.request<GoodsReceipt[]>("GET", this.s(sid, "/goods-receipts"));
   goodsReceipt = (sid: string, id: string) => this.request<GoodsReceipt>("GET", this.s(sid, `/goods-receipts/${id}`));
   /** Stock goes up, ingredient costs become the price paid, the bill goes on the supplier's ledger. */
@@ -246,11 +246,11 @@ export class RestaurantClient {
   /** An ingredient, or a dish (its recipe is written off). Audited at cost. */
   waste = (sid: string, w: { ingredientId?: string; itemId?: string; quantity: number; reason: WasteReason; note?: string }) =>
     this.request<Wastage>("POST", this.s(sid, "/wastage"), w);
-  stockCounts = (sid: string) => this.request<StockCount[]>("GET", this.s(sid, "/stock-counts"));
-  stockCount = (sid: string, id: string) => this.request<StockCount>("GET", this.s(sid, `/stock-counts/${id}`));
+  stockCounts = (sid: string) => this.request<RestaurantStockCount[]>("GET", this.s(sid, "/stock-counts"));
+  stockCount = (sid: string, id: string) => this.request<RestaurantStockCount>("GET", this.s(sid, `/stock-counts/${id}`));
   /** Day-end count: stock becomes what was counted; the variance is kept and audited. */
   countStock = (sid: string, c: { note?: string; lines: { ingredientId: string; counted: number }[] }) =>
-    this.request<StockCount>("POST", this.s(sid, "/stock-counts"), c);
+    this.request<RestaurantStockCount>("POST", this.s(sid, "/stock-counts"), c);
 
   // Online ordering (Swiggy, Zomato…): 404 on servers without ONLINE_ORDERS_ENABLED.
   /** details: what connecting to each provider needs. */

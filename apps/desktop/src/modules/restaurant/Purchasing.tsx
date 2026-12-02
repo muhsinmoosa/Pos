@@ -1,4 +1,4 @@
-import { parseMoney, toMoneyInput, type GoodsReceipt, type PurchaseLine, type PurchaseOrder, type StockLine } from "@pos/api-client";
+import { parseMoney, toMoneyInput, type GoodsReceipt, type PurchaseLine, type RestaurantPurchaseOrder, type StockLine } from "@pos/api-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Modal } from "../../components/Modal";
@@ -9,18 +9,18 @@ import { NoOutlet, useOutlet } from "./common";
 import { IngredientSelect, posQty } from "./menuForm";
 
 type Tab = "orders" | "receipts";
-const poStatusLabel: Record<PurchaseOrder["status"], string> = { open: "Open", partial: "Part received", received: "Received", cancelled: "Cancelled" };
-const poStatusTone: Record<PurchaseOrder["status"], string> = { open: "", partial: "warn", received: "ok", cancelled: "danger" };
+const poStatusLabel: Record<RestaurantPurchaseOrder["status"], string> = { open: "Open", partial: "Part received", received: "Received", cancelled: "Cancelled" };
+const poStatusTone: Record<RestaurantPurchaseOrder["status"], string> = { open: "", partial: "warn", received: "ok", cancelled: "danger" };
 
 /** Lines left to receive on a PO. */
-const outstanding = (po: PurchaseOrder) => po.lines.filter((l) => l.quantity - l.received > 0);
+const outstanding = (po: RestaurantPurchaseOrder) => po.lines.filter((l) => l.quantity - l.received > 0);
 const sum = (lines: PurchaseLine[], f: (l: PurchaseLine) => number) => roundQty(lines.reduce((s, l) => s + f(l), 0));
 
 /** Managers (core can_purchase): purchase orders to suppliers and goods received against them (stock goes up). */
 export function PurchasingPage() {
   const { store } = useOutlet();
   const [tab, setTab] = useState<Tab>("orders");
-  const [receive, setReceive] = useState<PurchaseOrder | "new" | null>(null);
+  const [receive, setReceive] = useState<RestaurantPurchaseOrder | "new" | null>(null);
   if (!store) return <NoOutlet />;
   return (
     <div className="page">
@@ -56,18 +56,18 @@ function usePurchasingData() {
 
 // ---------- Purchase orders ----------
 
-function PurchaseOrders({ onReceive }: { onReceive: (po: PurchaseOrder) => void }) {
+function PurchaseOrders({ onReceive }: { onReceive: (po: RestaurantPurchaseOrder) => void }) {
   const { sid, tz, m } = useOutlet();
-  const [status, setStatus] = useState<PurchaseOrder["status"] | "">("");
+  const [status, setStatus] = useState<RestaurantPurchaseOrder["status"] | "">("");
   const [create, setCreate] = useState(false);
-  const [open, setOpen] = useState<PurchaseOrder | null>(null);
+  const [open, setOpen] = useState<RestaurantPurchaseOrder | null>(null);
   const pos = useQuery({ queryKey: ["restaurant", "purchase-orders", sid, status], queryFn: () => api.restaurant.purchaseOrders(sid, status || undefined) });
   return (
     <section>
       <div className="filters">
-        <select value={status} onChange={(e) => setStatus(e.target.value as PurchaseOrder["status"] | "")} aria-label="Status">
+        <select value={status} onChange={(e) => setStatus(e.target.value as RestaurantPurchaseOrder["status"] | "")} aria-label="Status">
           <option value="">All</option>
-          {(Object.keys(poStatusLabel) as PurchaseOrder["status"][]).map((s) => (
+          {(Object.keys(poStatusLabel) as RestaurantPurchaseOrder["status"][]).map((s) => (
             <option key={s} value={s}>
               {poStatusLabel[s]}
             </option>
@@ -133,7 +133,7 @@ function PurchaseOrders({ onReceive }: { onReceive: (po: PurchaseOrder) => void 
   );
 }
 
-function PODialog({ po, onClose, onReceive }: { po: PurchaseOrder; onClose: () => void; onReceive: () => void }) {
+function PODialog({ po, onClose, onReceive }: { po: RestaurantPurchaseOrder; onClose: () => void; onReceive: () => void }) {
   const { sid, tz, m } = useOutlet();
   const qc = useQueryClient();
   // The list may be stale; read the PO itself.
@@ -376,7 +376,7 @@ function CreatePO({ onClose }: { onClose: () => void }) {
 // ---------- Goods received ----------
 
 /** Receive goods: from a supplier, optionally against one of their open POs (its outstanding lines are filled in). */
-function ReceiveDialog({ po, onClose, onDone }: { po: PurchaseOrder | null; onClose: () => void; onDone: () => void }) {
+function ReceiveDialog({ po, onClose, onDone }: { po: RestaurantPurchaseOrder | null; onClose: () => void; onDone: () => void }) {
   const { sid, currency, m } = useOutlet();
   const qc = useQueryClient();
   const { stock } = usePurchasingData();
@@ -384,7 +384,7 @@ function ReceiveDialog({ po, onClose, onDone }: { po: PurchaseOrder | null; onCl
     queryKey: ["restaurant", "purchase-orders", sid, "receivable"],
     queryFn: async () => [...(await api.restaurant.purchaseOrders(sid, "open")), ...(await api.restaurant.purchaseOrders(sid, "partial"))],
   });
-  const fromPO = (p: PurchaseOrder): LineRow[] =>
+  const fromPO = (p: RestaurantPurchaseOrder): LineRow[] =>
     outstanding(p).map((l) => ({ ingredientId: l.ingredientId, quantity: String(roundQty(l.quantity - l.received)), unitCost: toMoneyInput(l.unitCost, currency) }));
   const [supplierId, setSupplierId] = useState(po?.supplier.id ?? "");
   const [poId, setPoId] = useState(po?.id ?? "");
