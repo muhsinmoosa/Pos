@@ -31,10 +31,12 @@ type Service struct {
 	authz authz.Checker
 	fga   Flusher
 	reg   *module.Registry
+	integ Integrations
 }
 
+// NewService starts with DevIntegrations (nothing leaves the server); cmd/api calls SetIntegrations from config.
 func NewService(pool *pgxpool.Pool, a authz.Checker, f Flusher, reg *module.Registry) *Service {
-	return &Service{pool: pool, authz: a, fga: f, reg: reg}
+	return &Service{pool: pool, authz: a, fga: f, reg: reg, integ: DevIntegrations()}
 }
 
 // Registry is the module registry the service was built with.

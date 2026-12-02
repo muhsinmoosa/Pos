@@ -17,7 +17,8 @@ import (
 var idRe = regexp.MustCompile(`^[a-z][a-z0-9]{1,19}$`)
 
 // Path segments the core uses under /businesses/:bid and /stores/:sid; a module can't take them as its ID.
-var reserved = []string{"core", "modules", "members", "stores", "plan", "public", "platform"}
+var reserved = []string{"core", "modules", "members", "stores", "plan", "public", "platform", "customers", "suppliers", "shifts",
+	"pin", "audit", "reports", "settings", "vouchers", "messages", "einvoices", "exports", "payments"}
 
 // CoreRoles are the store roles of the core: every business has them, whatever modules are on.
 var CoreRoles = []Role{
@@ -87,6 +88,9 @@ func MustRegistry(mods ...Module) *Registry {
 func (r *Registry) All() []Module { return r.mods }
 
 func (r *Registry) Known(id string) bool { _, ok := r.byID[id]; return ok }
+
+// Get returns a module by ID.
+func (r *Registry) Get(id string) (Module, bool) { m, ok := r.byID[id]; return m, ok }
 
 func (r *Registry) Infos() []Info {
 	out := make([]Info, 0, len(r.mods))
