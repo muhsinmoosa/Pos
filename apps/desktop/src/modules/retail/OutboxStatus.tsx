@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { dateTime } from "../../lib/format";
 import { useSession } from "../../lib/session";
-import { invoiceHtml } from "./invoice";
+import { printInvoice } from "./invoice";
 import { PrintDocButton } from "./InvoiceView";
 import { outbox, startOutboxSync, useOutbox } from "./outbox";
 
@@ -55,12 +55,14 @@ export function OutboxStatus() {
                       <PrintDocButton
                         className="small"
                         label="Receipt"
-                        html={invoiceHtml(p.preview, {
-                          pending: true,
-                          timezone: store?.timezone,
-                          storePhone: store?.phone,
-                          footer: business?.receiptFooter,
-                        })}
+                        print={() =>
+                          printInvoice(p.preview!, {
+                            pending: true,
+                            timezone: store?.timezone,
+                            storePhone: store?.phone,
+                            footer: business?.receiptFooter,
+                          })
+                        }
                       />
                     )}{" "}
                     {p.failed && (

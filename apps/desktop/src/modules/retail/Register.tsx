@@ -22,9 +22,12 @@ import { isApprovalCancelled, useApproval } from "../../lib/approval";
 import { dateTime, isFractionalUnit, money, pct, qty, roundQty } from "../../lib/format";
 import { useSession } from "../../lib/session";
 import { readJSON, writeJSON } from "../../lib/storage";
-import { invoiceHtml, sellerNow } from "./invoice";
-import { DocPreview, PrintDocButton } from "./InvoiceView";
-import { printHtml } from "../../lib/receipt";
+import { invoiceHtml, printInvoice, sellerNow, tookCash } from "./invoice";
+import { DocPreview, PrintDocButton, SendBillButton } from "./InvoiceView";
+import { deviceConfig } from "../../lib/hardware/config";
+import { showOnCustomerDisplay } from "../../lib/hardware/display";
+import { openDrawer } from "../../lib/hardware/print";
+import { scaleSupported, watchScale, type Weight } from "../../lib/hardware/scale";
 import { PayModal } from "./PayModal";
 import {
   aboveMrp,
@@ -88,6 +91,10 @@ export function RegisterPage() {
   const [hi, setHi] = useState(0);
   const [flash, setFlash] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [weigh, setWeigh] = useState<CatalogItem | null>(null);
+  // Re-weighing a loose line already in the cart (with a scale).
+  const [reweigh, setReweigh] = useState<number | null>(null);
+  // Bumped when a UPI QR window closes, so the customer display shows the cart again.
+  const [displayTick, setDisplayTick] = useState(0);
   const [variantOf, setVariantOf] = useState<{ item: CatalogItem; quantity?: number } | null>(null);
   const [paying, setPaying] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -98,7 +105,7 @@ export function RegisterPage() {
   // One id per bill: a retried submit (after a PIN, or a lost answer) can't sell twice.
   const saleId = useRef(uuid());
   const searchRef = useRef<HTMLInputElement>(null);
-  const modalOpen = paying || !!done || !!weigh || !!variantOf || picking || holding || recalling;
+  const modalOpen = paying || !!done || !!weigh || reweigh != null || !!variantOf || picking || holding || recalling;
 
   // Cart survives restarts (per store).
   useEffect(() => {
@@ -178,6 +185,28 @@ export function RegisterPage() {
   const discountBps = estimate.subtotal ? Math.round((estimate.discount * 10000) / estimate.subtotal) : 0;
   const needsPin = quote ? !!quote.needsApproval : !!settings && discountBps > settings.discountApprovalBps;
   const left = liveCustomer && liveCustomer.creditLimit > 0 ? creditLeft(liveCustomer) : 0;
+
+  // The customer display follows the cart; it clears once the sale is done.
+  useEffect(() => {
+    if (!store) return;
+    if (!lines.length) return showOnCustomerDisplay(null);
+    showOnCustomerDisplay({
+      storeName: store.name,
+      currency,
+      lines: lines.map((l, i) => ({
+        name: l.item.name,
+        qty: l.pack && l.pack.packSize > 1 ? `${qty(l.quantity)} × ${l.pack.label || l.pack.packSize}` : qty(baseQty(l), l.item.unit),
+        total: quote ? quote.lines[i].total : estimate.lines[i].total,
+      })),
+      total: totals.total,
+      message: paying ? `Please pay ${money(totals.total, currency)}` : undefined,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, quote, estimate, totals.total, paying, displayTick, store?.name, currency]);
+  useEffect(() => () => showOnCustomerDisplay(null), []);
+  const scaleOn = deviceConfig().scale.enabled && scaleSupported();
+  const sel = lines[selected];
+  const canReweigh = scaleOn && !!sel && isWeighed(sel.item.unit) && !sel.pack && !sel.scanCode;
 
   const addLine = useCallback(
     (line: CartLine) => {
@@ -393,10 +422,12 @@ export function RegisterPage() {
       total: estimate.total,
       paid,
       change: Math.max(0, paid - estimate.total),
-      payments: payments.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference ?? "" })),
+      payments: payments.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference ?? "", voucherCode: p.voucherCode ?? "", intentId: p.intentId ?? "" })),
       couponCodes: coupons,
       approvedBy: null,
       exchangeOf: null,
+      pointsEarned: 0,
+      einvoice: null,
       refunded: 0,
       refunds: [],
     };
@@ -432,16 +463,27 @@ export function RegisterPage() {
       result = { sale: preview, pending: true };
     }
     catalog.applySold(lines.map((l) => ({ productId: l.item.id, quantity: baseQty(l) })));
-    if (customer) void qc.invalidateQueries({ queryKey: ["customer", bid, customer.id] });
+    if (customer) {
+      void qc.invalidateQueries({ queryKey: ["customer", bid, customer.id] });
+      void qc.invalidateQueries({ queryKey: ["customer-points", bid, customer.id] });
+    }
     resetCart();
     setPaying(false);
     setDone(result);
-    if (autoPrint) printHtml(docHtml(result)).catch((e) => setFlash({ kind: "error", text: errorMessage(e) }));
+    const cash = tookCash(result.sale);
+    const fail = (e: unknown) => setFlash({ kind: "error", text: errorMessage(e) });
+    if (autoPrint) printInvoice(result.sale, docExtras(result), { cash }).catch(fail);
+    else if (cash && deviceConfig().drawer) openDrawer().catch(fail);
     return null;
   };
 
-  const docHtml = (d: { sale: Sale; pending: boolean }) =>
-    invoiceHtml(d.sale, { pending: d.pending, timezone: store?.timezone, storePhone: store?.phone, footer: business?.receiptFooter });
+  const docExtras = (d: { pending: boolean }) => ({
+    pending: d.pending,
+    timezone: store?.timezone,
+    storePhone: store?.phone,
+    footer: business?.receiptFooter,
+  });
+  const docHtml = (d: { sale: Sale; pending: boolean }) => invoiceHtml(d.sale, docExtras(d));
 
   const recall = async (h: HeldBill) => {
     if (!sid) return;
@@ -646,6 +688,11 @@ export function RegisterPage() {
           <button className="pad-btn" disabled={!lines.length} onClick={() => removeLine(selected)}>
             Remove line
           </button>
+          {scaleOn && (
+            <button className="pad-btn" disabled={!canReweigh} onClick={() => setReweigh(selected)} title="Take the scale's weight as this line's quantity">
+              Weigh line
+            </button>
+          )}
           <button className="pad-btn danger" disabled={!lines.length && !customer} onClick={clearCart}>
             Clear <kbd>Esc</kbd>
           </button>
@@ -671,6 +718,17 @@ export function RegisterPage() {
           onConfirm={(q) => {
             addLine(newLine({ item: weigh, pack: null }, q));
             setWeigh(null);
+          }}
+        />
+      )}
+      {reweigh != null && lines[reweigh] && (
+        <WeighModal
+          item={lines[reweigh].item}
+          currency={currency}
+          onClose={() => setReweigh(null)}
+          onConfirm={(q) => {
+            updateLine(reweigh, { quantity: q });
+            setReweigh(null);
           }}
         />
       )}
@@ -716,6 +774,9 @@ export function RegisterPage() {
           total={totals.total}
           currency={currency}
           account={liveCustomer && left >= totals.total ? { name: liveCustomer.name, creditLeft: left } : null}
+          customer={liveCustomer}
+          refId={saleId.current}
+          onQrClosed={() => setDisplayTick((t) => t + 1)}
           onClose={() => setPaying(false)}
           onComplete={completeSale}
         />
@@ -726,7 +787,8 @@ export function RegisterPage() {
           onClose={() => setDone(null)}
           footer={
             <>
-              <PrintDocButton html={docHtml(done)} />
+              <PrintDocButton print={() => printInvoice(done.sale, docExtras(done))} />
+              {!done.pending && <SendBillButton sid={store.id} sale={done.sale} />}
               <button className="primary lg" onClick={() => setDone(null)} autoFocus>
                 New sale (Enter)
               </button>
@@ -1088,7 +1150,27 @@ export function WeighModal({
   onConfirm: (q: number) => void;
 }) {
   const [text, setText] = useState("");
-  const q = roundQty(Number(text));
+  const [w, setW] = useState<Weight | null>(null);
+  const [scaleErr, setScaleErr] = useState<string | null>(null);
+  const useScale = isWeighed(item.unit) && deviceConfig().scale.enabled && scaleSupported();
+  useEffect(() => {
+    if (!useScale) return;
+    let stop: (() => Promise<void>) | null = null;
+    let gone = false;
+    watchScale(deviceConfig().scale.baudRate, setW).then(
+      (s) => (gone ? void s() : (stop = s)),
+      (e) => setScaleErr(errorMessage(e)),
+    );
+    return () => {
+      gone = true;
+      void stop?.();
+    };
+  }, [useScale]);
+  // The scale reads grams; the item is sold by kg or g.
+  const scaleQty = w && w.grams > 0 ? roundQty(item.unit === "g" ? w.grams : w.grams / 1000) : null;
+  const typed = roundQty(Number(text));
+  // Nothing typed: the live weight (once it settles) is the quantity.
+  const q = text.trim() ? typed : w?.stable && scaleQty ? scaleQty : NaN;
   const ok = Number.isFinite(q) && q > 0;
   return (
     <Modal
@@ -1112,8 +1194,24 @@ export function WeighModal({
           </span>
           <input className="xl-input" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
         </label>
+        {useScale && (
+          <div className="row">
+            <span className="strong">
+              Scale: {scaleQty != null ? qty(scaleQty, item.unit) : "—"}
+              {w && !w.stable && <span className="muted small"> (settling)</span>}
+            </span>
+            <button type="button" disabled={scaleQty == null} onClick={() => setText(String(scaleQty))}>
+              Use weight
+            </button>
+          </div>
+        )}
+        {scaleErr && <p className="error-text small">Scale: {scaleErr}</p>}
+        {useScale && !text.trim() && <p className="muted small">Leave the quantity empty to take the weight once the scale settles.</p>}
         {ok && <p className="muted">= {money(Math.round(item.storePrice * q), currency)}</p>}
       </form>
     </Modal>
   );
 }
+
+/** Sold by weight: the scale's reading can be the quantity. */
+const isWeighed = (u: CatalogItem["unit"]) => u === "kg" || u === "g";

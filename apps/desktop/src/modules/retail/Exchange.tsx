@@ -1,18 +1,28 @@
-import { ApiError, type CatalogItem, type Exchange, type PaymentInput, type PaymentMethod, type Sale } from "@pos/api-client";
+import { ApiError, type CatalogItem, type Exchange, type PaymentInput, type Sale } from "@pos/api-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { api, errorMessage, uuid } from "../../lib/api";
 import { isApprovalCancelled, useApproval } from "../../lib/approval";
 import { isFractionalUnit, money, qty, roundQty } from "../../lib/format";
-import { methodLabel } from "../../lib/receipt";
+import { deviceConfig } from "../../lib/hardware/config";
+import { openDrawer } from "../../lib/hardware/print";
 import { useSession } from "../../lib/session";
 import { searchCatalog, useCatalog } from "./catalog";
-import { creditNoteHtml, invoiceHtml } from "./invoice";
-import { PrintDocButton } from "./InvoiceView";
+import { gaveCash, printCreditNote, printInvoice, tookCash } from "./invoice";
+import { PrintDocButton, SendBillButton } from "./InvoiceView";
 import { PayModal } from "./PayModal";
 import { WeighModal } from "./Register";
-import { ReturnTable, defaultRefundMethod, refundMethods, useReturnLines } from "./Sales";
+import {
+  RefundMethodFields,
+  ReturnTable,
+  StoreCreditCode,
+  defaultRefundMethod,
+  refundMethodInput,
+  refundedAs,
+  useReturnLines,
+  type RefundChoice,
+} from "./Sales";
 import {
   estimateCart,
   isParent,
@@ -54,7 +64,8 @@ export function ExchangeDialog({
   const [flash, setFlash] = useState<string | null>(null);
   const [weigh, setWeigh] = useState<CatalogItem | null>(null);
   const [variantOf, setVariantOf] = useState<CatalogItem | null>(null);
-  const [method, setMethod] = useState<PaymentMethod>(() => defaultRefundMethod(sale));
+  const [method, setMethod] = useState<RefundChoice>(() => defaultRefundMethod(sale));
+  const [creditDays, setCreditDays] = useState("");
   const [reason, setReason] = useState("");
   const [restock, setRestock] = useState(true);
   const [paying, setPaying] = useState(false);
@@ -121,7 +132,7 @@ export function ExchangeDialog({
         (pin) =>
           api.retail.exchange(sid, {
             saleId: sale.id,
-            return: { id: ids.refund, lines: ret.lines, method, reason: reason.trim() || undefined, restock },
+            return: { id: ids.refund, lines: ret.lines, ...refundMethodInput(method, creditDays), reason: reason.trim() || undefined, restock },
             sale: {
               id: ids.sale,
               lines: lines.map(lineInput),
@@ -136,6 +147,8 @@ export function ExchangeDialog({
       void qc.invalidateQueries({ queryKey: ["sale", sid, sale.id] });
       void qc.invalidateQueries({ queryKey: ["sales", sid] });
       void qc.invalidateQueries({ queryKey: ["inventory", sid] });
+      if (sale.customerId) void qc.invalidateQueries({ queryKey: ["customer-points"] });
+      if ((tookCash(x.sale) || gaveCash(x.refund)) && deviceConfig().drawer) openDrawer().catch(() => undefined);
       setPaying(false);
       setDone(x);
       return null;
@@ -159,8 +172,9 @@ export function ExchangeDialog({
         onClose={() => onDone(done.sale.id)}
         footer={
           <>
-            <PrintDocButton html={invoiceHtml(done.sale, extras)} label="Print invoice" />
-            <PrintDocButton html={creditNoteHtml(sale, done.refund, extras)} label="Print credit note" />
+            <PrintDocButton print={() => printInvoice(done.sale, extras)} label="Print invoice" />
+            <PrintDocButton print={() => printCreditNote(sale, done.refund, extras)} label="Print credit note" />
+            <SendBillButton sid={sid} sale={done.sale} />
             <button className="primary" autoFocus onClick={() => onDone(done.sale.id)}>
               Done
             </button>
@@ -168,12 +182,14 @@ export function ExchangeDialog({
         }
       >
         <div className="change-due">
-          {done.net > 0 ? "Customer paid" : done.net < 0 ? `Give back (${methodLabel[done.refund.method]})` : "Even exchange"}{" "}
+          {done.net > 0 ? "Customer paid" : done.net < 0 ? `Give back (${refundedAs(sale, done.refund)})` : "Even exchange"}{" "}
           <strong>{money(Math.abs(done.net), currency)}</strong>
         </div>
         <p className="muted">
           New invoice {done.sale.receiptNo} · credit note {done.refund.creditNoteNo}
+          {done.sale.pointsEarned > 0 && ` · ${done.sale.pointsEarned} points earned`}
         </p>
+        {done.net < 0 && <StoreCreditCode sale={sale} refund={done.refund} />}
       </Modal>
     );
   }
@@ -289,16 +305,14 @@ export function ExchangeDialog({
       {lines.length > 0 && <p className="muted small">New items: {money(newTotal, currency)}</p>}
 
       <div className="grid2">
-        <label className="field">
-          <span>If the customer gets money back</span>
-          <select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
-            {refundMethods(sale).map((k) => (
-              <option key={k} value={k}>
-                {k === "account" ? `Off ${sale.customerName || "the customer"}'s account` : methodLabel[k]}
-              </option>
-            ))}
-          </select>
-        </label>
+        <RefundMethodFields
+          sale={sale}
+          label="If the customer gets money back"
+          choice={method}
+          onChoice={setMethod}
+          days={creditDays}
+          onDays={setCreditDays}
+        />
         <label className="field">
           <span>Reason</span>
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Wrong size…" />
@@ -340,6 +354,8 @@ export function ExchangeDialog({
           currency={currency}
           title="Exchange difference"
           completeLabel="Complete exchange"
+          customer={sale.customerId ? { id: sale.customerId, name: sale.customerName } : null}
+          refId={ids.sale}
           onClose={() => setPaying(false)}
           onComplete={submit}
         />

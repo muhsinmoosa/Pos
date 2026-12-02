@@ -7,6 +7,25 @@ export interface InvoiceFormat {
   money: (minor: number) => string;
   qty: (q: number, unit?: Unit) => string;
   dateTime: (iso: string) => string;
+  /** An SVG QR code for the e-invoice's signed QR in HTML (left out when not given). */
+  qrSvg?: (text: string) => string;
+}
+
+/** A payment as printed: vouchers with their code, card/UPI with the reference. */
+export interface InvoicePayment {
+  method: RetailPaymentMethod;
+  amount: number;
+  reference?: string;
+  voucherCode?: string;
+}
+
+/** The e-invoice registration printed on the invoice (India IRN + signed QR, Saudi ZATCA QR). */
+export interface InvoiceEInvoice {
+  status: string;
+  irn: string;
+  ackNo: string;
+  ackDate: string | null;
+  signedQr: string;
 }
 
 export interface InvoiceLine {
@@ -58,11 +77,17 @@ export interface InvoiceDoc {
   taxSummary: TaxAmount[];
   roundOff: number;
   total: number;
-  payments: { method: RetailPaymentMethod; amount: number; reference?: string }[];
+  payments: InvoicePayment[];
   paid: number;
   change: number;
   refunded: number;
   couponCodes: string[];
+  /** Loyalty points the customer earned (sales). */
+  pointsEarned?: number;
+  einvoice?: InvoiceEInvoice | null;
+  /** The sale or refund id (for "Send bill"); not set on offline receipts. */
+  refId?: string;
+  customerId?: string | null;
   footer: string;
 }
 
@@ -73,6 +98,8 @@ const methodLabels: Record<RetailPaymentMethod, string> = {
   other: "Other",
   account: "On account",
   exchange: "Exchange credit",
+  points: "Points",
+  voucher: "Voucher",
 };
 export const paymentLabel = (m: RetailPaymentMethod | string) => methodLabels[m as RetailPaymentMethod] ?? m;
 
@@ -154,13 +181,27 @@ export function docFromSale(sale: Sale, fallbackSeller: SellerInfo, footer = "")
     taxSummary: sale.taxSummary ?? [],
     roundOff: sale.roundOff,
     total: sale.total,
-    payments: sale.payments,
+    payments: sale.payments.map((p) => ({
+      method: p.method,
+      amount: p.amount,
+      reference: p.reference,
+      ...(p.voucherCode ? { voucherCode: p.voucherCode } : {}),
+    })),
     paid: sale.paid,
     change: sale.change,
     refunded: sale.refunded,
     couponCodes: sale.couponCodes ?? [],
+    pointsEarned: sale.pointsEarned ?? 0,
+    einvoice: einvoiceOf(sale.einvoice),
+    refId: sale.id,
+    customerId: sale.customerId,
     footer,
   };
+}
+
+function einvoiceOf(e: Sale["einvoice"]): InvoiceEInvoice | null {
+  if (!e) return null;
+  return { status: e.status, irn: e.irn, ackNo: e.ackNo, ackDate: e.ackDate, signedQr: e.signedQr };
 }
 
 /** A refund's credit note: the returned lines of the sale with the refund's own amounts. */
@@ -209,11 +250,15 @@ export function docFromRefund(sale: Sale, refund: Refund, fallbackSeller: Seller
     taxSummary: [],
     roundOff: refund.roundOff,
     total: refund.amount,
-    payments: [{ method: refund.method, amount: refund.amount - refund.credited }].filter((p) => p.amount > 0),
+    payments: [
+      { method: refund.method, amount: refund.amount - refund.credited, ...(refund.voucherCode ? { voucherCode: refund.voucherCode } : {}) },
+    ].filter((p) => p.amount > 0),
     paid: 0,
     change: 0,
     refunded: 0,
     couponCodes: [],
+    refId: refund.id,
+    customerId: sale.customerId,
     footer,
   };
 }
@@ -227,6 +272,10 @@ export function lineDetail(l: InvoiceLine, f: InvoiceFormat): string {
   return `${f.qty(l.quantity, l.unit)} x ${f.money(l.unitPrice)}`;
 }
 
+/** "Voucher GV-7K2P", "UPI (UTR1)". */
+export const paymentText = (p: InvoicePayment) =>
+  `${paymentLabel(p.method)}${p.voucherCode ? ` ${p.voucherCode}` : ""}${p.reference ? ` (${p.reference})` : ""}`;
+
 /** The totals block as label/value rows, shared by text, HTML and the on-screen view. */
 export function totalRows(d: InvoiceDoc, f: InvoiceFormat): { label: string; value: string; strong?: boolean }[] {
   const rows: { label: string; value: string; strong?: boolean }[] = [];
@@ -236,7 +285,7 @@ export function totalRows(d: InvoiceDoc, f: InvoiceFormat): { label: string; val
     rows.push({ label: "Tax", value: f.money(d.tax) });
     if (d.roundOff) rows.push({ label: "Round-off", value: f.money(d.roundOff) });
     rows.push({ label: "CREDIT TOTAL", value: f.money(d.total), strong: true });
-    for (const p of d.payments) rows.push({ label: `Refunded: ${paymentLabel(p.method)}`, value: f.money(p.amount) });
+    for (const p of d.payments) rows.push({ label: `Refunded: ${paymentText(p)}`, value: f.money(p.amount) });
     if (d.total - d.payments.reduce((a, p) => a + p.amount, 0) > 0)
       rows.push({ label: "Toward exchange", value: f.money(d.total - d.payments.reduce((a, p) => a + p.amount, 0)) });
     return rows;
@@ -253,7 +302,7 @@ export function totalRows(d: InvoiceDoc, f: InvoiceFormat): { label: string; val
   }
   if (d.roundOff) rows.push({ label: "Round-off", value: f.money(d.roundOff) });
   rows.push({ label: "TOTAL", value: f.money(d.total), strong: true });
-  for (const p of d.payments) rows.push({ label: `${paymentLabel(p.method)}${p.reference ? ` (${p.reference})` : ""}`, value: f.money(p.amount) });
+  for (const p of d.payments) rows.push({ label: paymentText(p), value: f.money(p.amount) });
   if (d.change) rows.push({ label: "Change", value: f.money(d.change) });
   if (d.refunded) rows.push({ label: "Refunded", value: neg(d.refunded) });
   return rows;
@@ -299,6 +348,23 @@ export function lineNotes(l: InvoiceLine, f: InvoiceFormat): string[] {
   return out;
 }
 
+/** Lines after the totals: coupons, points earned and the e-invoice registration (its QR is drawn separately). */
+export function noteLines(d: InvoiceDoc, f: InvoiceFormat): string[] {
+  const out: string[] = [];
+  if (d.couponCodes.length) out.push(`Coupons: ${d.couponCodes.join(", ")}`);
+  if (d.pointsEarned) out.push(`Points earned: ${d.pointsEarned}`);
+  const e = d.einvoice;
+  if (e && e.status !== "failed") {
+    if (e.irn) out.push(`IRN: ${e.irn}`);
+    if (e.ackNo) out.push(`Ack no: ${e.ackNo}${e.ackDate ? ` · ${f.dateTime(e.ackDate)}` : ""}`);
+    if (e.status === "cancelled") out.push("E-invoice cancelled");
+  }
+  return out;
+}
+
+/** The e-invoice QR to print, if any. */
+export const einvoiceQr = (d: InvoiceDoc) => (d.einvoice && d.einvoice.status !== "failed" ? d.einvoice.signedQr : "");
+
 const WIDTH = 40;
 const rule = "-".repeat(WIDTH);
 function lr(left: string, right: string, width = WIDTH): string {
@@ -319,12 +385,14 @@ export function invoiceText(d: InvoiceDoc, f: InvoiceFormat): string {
   }
   out.push(rule);
   for (const r of totalRows(d, f)) out.push(lr(r.label, r.value));
-  if (d.couponCodes.length) out.push(`Coupons: ${d.couponCodes.join(", ")}`);
+  out.push(...noteLines(d, f));
   if (d.pending) out.push("", "Saved offline: totals are estimates until it syncs.");
   if (d.footer) out.push("", d.footer);
   return out.join("\n");
 }
 
+// IRNs are 64 hex characters: let them break in narrow receipts.
+const wrapLong = (s: string) => s.replace(/(\S{32})(?=\S)/g, "$1\u200b");
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 /** HTML for expo-print (receipt width). */
@@ -346,14 +414,15 @@ export function invoiceHtml(d: InvoiceDoc, f: InvoiceFormat): string {
     body{font-family:-apple-system,Roboto,sans-serif;width:72mm;margin:0 auto;font-size:11px;color:#111}
     h1{font-size:15px;text-align:center;margin:8px 0 2px} p{text-align:center;margin:2px 0} .l{text-align:left}
     table{width:100%;border-collapse:collapse} td{padding:3px 0;vertical-align:top} .r{text-align:right;white-space:nowrap}
-    .b td{font-weight:bold;font-size:13px} hr{border:0;border-top:1px dashed #999} small{color:#444}
+    .b td{font-weight:bold;font-size:13px} .qr{width:44mm;margin:6px auto} .qr svg{width:100%;height:auto} hr{border:0;border-top:1px dashed #999} small{color:#444}
   </style></head><body>
     <h1>${esc(h.seller[0] ?? "")}</h1>${p(h.seller.slice(1))}
     <hr><p><b>${esc(h.doc[0] ?? "")}</b></p>${p(h.doc.slice(1))}
     ${h.buyer.length ? `<hr>${p(h.buyer, "l")}` : ""}<hr>
     <table>${rows}</table><hr>
     <table>${totals}</table>
-    ${d.couponCodes.length ? `<p>Coupons: ${esc(d.couponCodes.join(", "))}</p>` : ""}
+    ${p(noteLines(d, f).map(wrapLong))}
+    ${einvoiceQr(d) && f.qrSvg ? `<div class="qr">${f.qrSvg(einvoiceQr(d))}</div>` : ""}
     ${d.pending ? "<p>Saved offline: totals are estimates until it syncs.</p>" : ""}
     ${d.footer ? `<hr><p>${esc(d.footer)}</p>` : ""}
   </body></html>`;

@@ -2,14 +2,14 @@
 import { Share } from "react-native";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
-import type { Business, Refund, Sale, Store } from "@pos/api-client";
+import { qrSvg, type Business, type Refund, type Sale, type Store } from "@pos/api-client";
 import { formatDateTime, formatMoney, formatQty } from "../../format";
 import { docFromRefund, docFromSale, docTitle, invoiceHtml, invoiceText, sellerFrom, type InvoiceDoc, type InvoiceFormat } from "./invoice";
 
-export { paymentLabel, type InvoiceDoc } from "./invoice";
+export { paymentLabel, paymentText, type InvoiceDoc } from "./invoice";
 
 export function invoiceFormat(currency: string): InvoiceFormat {
-  return { money: (n) => formatMoney(n, currency), qty: formatQty, dateTime: formatDateTime };
+  return { money: (n) => formatMoney(n, currency), qty: formatQty, dateTime: formatDateTime, qrSvg: (t) => qrSvg(t) };
 }
 
 const fallback = (store: Store, business: Business | null) => sellerFrom(business, store);

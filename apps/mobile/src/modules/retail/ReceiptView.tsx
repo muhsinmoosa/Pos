@@ -1,7 +1,9 @@
-import { Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import type { Business } from "@pos/api-client";
-import { docTitle, headerLines, lineNotes, totalRows, type InvoiceDoc } from "./invoice";
+import { docTitle, einvoiceQr, headerLines, lineNotes, noteLines, totalRows, type InvoiceDoc } from "./invoice";
 import { invoiceFormat } from "./receipt";
+import { QrView } from "../../QrView";
 import { Badge, Row, s } from "../../ui";
 import { colors, space } from "../../theme";
 
@@ -9,6 +11,8 @@ import { colors, space } from "../../theme";
 export function ReceiptView({ r, business }: { r: InvoiceDoc; business: Business | null }) {
   const f = invoiceFormat(r.seller.currency || business?.currency || "INR");
   const h = headerLines(r, f);
+  // The signed QR is large (hundreds of modules drawn as views): drawn on request.
+  const [showQr, setShowQr] = useState(false);
   const rule = <View style={{ height: 1, backgroundColor: colors.border }} />;
   return (
     <View style={[s.card, { gap: space.sm }]}>
@@ -61,7 +65,22 @@ export function ReceiptView({ r, business }: { r: InvoiceDoc; business: Business
           <Text style={[s.body, row.strong && { fontWeight: "800", fontSize: 20 }]}>{row.value}</Text>
         </Row>
       ))}
-      {r.couponCodes.length ? <Text style={s.muted}>Coupons: {r.couponCodes.join(", ")}</Text> : null}
+      {noteLines(r, f).map((x, i) => (
+        <Text key={i} style={s.muted} selectable>
+          {x}
+        </Text>
+      ))}
+      {einvoiceQr(r) ? (
+        showQr ? (
+          <View style={{ alignItems: "center" }}>
+            <QrView text={einvoiceQr(r)} size={260} />
+          </View>
+        ) : (
+          <Pressable onPress={() => setShowQr(true)} hitSlop={6}>
+            <Text style={{ color: colors.primary, fontWeight: "600" }}>Show e-invoice QR</Text>
+          </Pressable>
+        )
+      ) : null}
       {r.pending ? (
         <Text style={[s.muted, { color: colors.warning }]}>
           Saved on this device. It will be sent automatically when the connection is back; totals are estimates until then.

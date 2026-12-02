@@ -1,17 +1,21 @@
-import type { PaymentMethod, Refund, Sale } from "@pos/api-client";
+import type { PaymentMethod, Refund, RefundInput, Sale } from "@pos/api-client";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { ErrorBanner } from "../../components/Notices";
 import { Pager } from "../../components/Pager";
-import { api, uuid } from "../../lib/api";
+import { QrCode } from "../../components/QrCode";
+import { api, errorMessage, uuid } from "../../lib/api";
 import { isApprovalCancelled, useApproval } from "../../lib/approval";
 import { dateTime, isFractionalUnit, isoDate, money, pct, qty, roundQty } from "../../lib/format";
+import { deviceConfig } from "../../lib/hardware/config";
+import { openDrawer } from "../../lib/hardware/print";
 import { methodLabel } from "../../lib/receipt";
 import { useSession } from "../../lib/session";
 import { ExchangeDialog } from "./Exchange";
-import { creditNoteHtml, invoiceHtml, invoiceTitle } from "./invoice";
-import { DocPreview, PrintDocButton } from "./InvoiceView";
+import { useGrowth } from "./growth";
+import { creditNoteHtml, gaveCash, invoiceHtml, invoiceTitle, isStoreCredit, printCreditNote, printInvoice } from "./invoice";
+import { DocPreview, PrintDocButton, SendBillButton } from "./InvoiceView";
 import { saleError, variantLabel } from "./till";
 
 const LIMIT = 50;
@@ -23,17 +27,96 @@ const statusLabel: Record<Sale["status"], string> = {
   quote: "Quote",
 };
 
-/** How money goes back to a customer: the core methods; "account" only for sales with a customer. */
-export function refundMethods(sale: Sale): PaymentMethod[] {
-  const base: PaymentMethod[] = ["cash", "card", "upi", "other"];
-  return sale.customerId ? [...base, "account"] : base;
+/** How money goes back: a payment method, or a new store credit voucher. */
+export type RefundChoice = PaymentMethod | "store_credit";
+
+/**
+ * How money goes back to a customer: the core methods; "account" only for sales with a customer; points and the
+ * voucher only when the sale was paid that way; store credit always.
+ */
+export function refundMethods(sale: Sale): RefundChoice[] {
+  const out: RefundChoice[] = ["cash", "card", "upi", "other"];
+  if (sale.customerId) out.push("account");
+  if (sale.customerId && sale.payments.some((p) => p.method === "points")) out.push("points");
+  if (sale.payments.some((p) => p.method === "voucher" && p.voucherCode)) out.push("voucher");
+  out.push("store_credit");
+  return out;
 }
 
 /** Account sales go back on the account; others the way the customer paid. */
-export function defaultRefundMethod(sale: Sale): PaymentMethod {
+export function defaultRefundMethod(sale: Sale): RefundChoice {
   if (sale.customerId && sale.payments.some((p) => p.method === "account")) return "account";
   const first = sale.payments.find((p) => p.method !== "exchange" && p.method !== "account")?.method;
   return (first as PaymentMethod | undefined) ?? "cash";
+}
+
+export function refundChoiceLabel(sale: Sale, k: RefundChoice): string {
+  if (k === "account") return `Off ${sale.customerName || "the customer"}'s account`;
+  if (k === "store_credit") return "Store credit (new voucher code)";
+  if (k === "points") return "Back to points";
+  if (k === "voucher") return `Back on voucher ${sale.payments.find((p) => p.voucherCode)?.voucherCode ?? ""}`;
+  return methodLabel[k];
+}
+
+/** The refund's method fields for a choice; days: store credit validity ("" = no expiry). */
+export function refundMethodInput(k: RefundChoice, days: string): Pick<RefundInput, "method" | "storeCredit" | "storeCreditDays"> {
+  if (k !== "store_credit") return { method: k };
+  const d = Math.max(0, Math.floor(Number(days) || 0));
+  return { method: "voucher", storeCredit: true, storeCreditDays: d };
+}
+
+/** Choosing how money goes back (refund and exchange dialogs). */
+export function RefundMethodFields({
+  sale,
+  label,
+  choice,
+  onChoice,
+  days,
+  onDays,
+}: {
+  sale: Sale;
+  label: string;
+  choice: RefundChoice;
+  onChoice: (k: RefundChoice) => void;
+  days: string;
+  onDays: (d: string) => void;
+}) {
+  return (
+    <>
+      <label className="field">
+        <span>{label}</span>
+        <select value={choice} onChange={(e) => onChoice(e.target.value as RefundChoice)}>
+          {refundMethods(sale).map((k) => (
+            <option key={k} value={k}>
+              {refundChoiceLabel(sale, k)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {choice === "store_credit" && (
+        <label className="field">
+          <span>Store credit valid for (days, empty = no expiry)</span>
+          <input inputMode="numeric" value={days} onChange={(e) => onDays(e.target.value.replace(/\D/g, ""))} placeholder="No expiry" />
+        </label>
+      )}
+    </>
+  );
+}
+
+/** The new store credit code of a refund, big, with its QR, to show the customer. */
+export function StoreCreditCode({ sale, refund }: { sale: Sale; refund: Refund }) {
+  if (!refund.voucherCode) return null;
+  if (!isStoreCredit(sale, refund)) return <p className="muted">Put back on voucher {refund.voucherCode}.</p>;
+  return (
+    <div className="row">
+      <QrCode text={refund.voucherCode} size={120} label={`Store credit ${refund.voucherCode}`} />
+      <div>
+        <div className="muted small">Store credit code</div>
+        <div className="big-num mono">{refund.voucherCode}</div>
+        <div className="muted small">It prints on the credit note.</div>
+      </div>
+    </div>
+  );
 }
 
 /** Shows an error unless the cashier just closed the manager-PIN prompt. */
@@ -129,7 +212,13 @@ export function SalesPage() {
 
 function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onClose: () => void; onOpen: (id: string) => void }) {
   const { store, business, currency } = useSession();
+  const qc = useQueryClient();
+  const growth = useGrowth(business?.id);
   const sale = useQuery({ queryKey: ["sale", sid, id], queryFn: () => api.retail.sale(sid, id) });
+  const einvoice = useMutation({
+    mutationFn: (s: Sale) => api.createEInvoice(sid, { module: "retail", documentId: s.id, date: isoDate(new Date(s.occurredAt), store?.timezone) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["sale", sid, id] }),
+  });
   const [refunding, setRefunding] = useState(false);
   const [exchanging, setExchanging] = useState(false);
   const [preview, setPreview] = useState<{ title: string; html: string } | null>(null);
@@ -147,8 +236,14 @@ function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onC
       footer={
         s && (
           <>
-            <PrintDocButton html={invoiceHtml(s, extras)} />
+            <PrintDocButton print={() => printInvoice(s, extras)} />
             <button onClick={() => setPreview({ title: s.receiptNo, html: invoiceHtml(s, extras) })}>Preview</button>
+            <SendBillButton sid={sid} sale={s} />
+            {growth?.einvoice.enabled && (!s.einvoice || s.einvoice.status === "failed") && (
+              <button disabled={einvoice.isPending} onClick={() => einvoice.mutate(s)}>
+                {einvoice.isPending ? "Generating…" : s.einvoice ? "Retry e-invoice" : "Generate e-invoice"}
+              </button>
+            )}
             <div className="spacer" />
             {refundable && <button onClick={() => setExchanging(true)}>Exchange…</button>}
             {refundable && (
@@ -161,6 +256,7 @@ function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onC
       }
     >
       <ErrorBanner error={sale.error} />
+      {einvoice.error && <div className="banner error">E-invoice: {errorMessage(einvoice.error)}</div>}
       {s && (
         <>
           <div className="meta">
@@ -180,6 +276,19 @@ function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onC
               </button>
             )}
           </div>
+          {s.einvoice && (
+            <div className="meta">
+              {s.einvoice.status === "failed" ? (
+                <span className="error-text">E-invoice failed: {s.einvoice.error || "the provider refused it"}</span>
+              ) : (
+                <>
+                  <span className="badge ok">E-invoice {s.einvoice.status}</span>
+                  {s.einvoice.irn && <span className="mono small">IRN {s.einvoice.irn}</span>}
+                  {s.einvoice.ackNo && <span>Ack no. {s.einvoice.ackNo}</span>}
+                </>
+              )}
+            </div>
+          )}
           <table className="table compact">
             <thead>
               <tr>
@@ -249,13 +358,18 @@ function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onC
             </dl>
             <dl className="totals">
               {s.payments.map((p, i) => (
-                <Row key={i} label={`${methodLabel[p.method]}${p.reference ? ` (${p.reference})` : ""}`} value={m(p.amount)} />
+                <Row
+                  key={i}
+                  label={`${methodLabel[p.method]}${p.voucherCode ? ` (${p.voucherCode})` : p.reference ? ` (${p.reference})` : ""}`}
+                  value={m(p.amount)}
+                />
               ))}
               <dt>Paid</dt>
               <dd>{m(s.paid)}</dd>
               <dt>Change</dt>
               <dd>{m(s.change)}</dd>
               {s.couponCodes?.length > 0 && <Row label="Coupons" value={s.couponCodes.join(", ")} />}
+              {s.pointsEarned > 0 && <Row label="Points earned" value={String(s.pointsEarned)} />}
             </dl>
           </div>
           {s.refunds.length > 0 && (
@@ -268,12 +382,12 @@ function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onC
                       <td className="mono strong">{r.creditNoteNo}</td>
                       <td>{dateTime(r.createdAt, store?.timezone)}</td>
                       <td>
-                        {r.credited > 0 ? `Exchange${r.amount - r.credited > 0 ? ` + ${methodLabel[r.method]}` : ""}` : methodLabel[r.method]}
+                        {r.credited > 0 ? `Exchange${r.amount - r.credited > 0 ? ` + ${refundedAs(s, r)}` : ""}` : refundedAs(s, r)}
                       </td>
                       <td className="muted">{r.reason}</td>
                       <td className="num strong">−{m(r.amount)}</td>
                       <td>
-                        <PrintDocButton className="small" html={creditNoteHtml(s, r, extras)} />
+                        <PrintDocButton className="small" print={() => printCreditNote(s, r, extras)} />
                       </td>
                     </tr>
                   ))}
@@ -303,6 +417,10 @@ function SaleDetail({ sid, id, onClose, onOpen }: { sid: string; id: string; onC
     </Modal>
   );
 }
+
+/** "Cash", "Store credit ABCD-1234", "Voucher GIFT-1"… */
+export const refundedAs = (sale: Sale, r: Refund) =>
+  isStoreCredit(sale, r) ? `Store credit ${r.voucherCode}` : `${methodLabel[r.method]}${r.voucherCode ? ` ${r.voucherCode}` : ""}`;
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
@@ -383,7 +501,8 @@ function RefundDialog({ sid, sale, onClose }: { sid: string; sale: Sale; onClose
   const { store, business, currency } = useSession();
   const approve = useApproval();
   const ret = useReturnLines(sale);
-  const [method, setMethod] = useState<PaymentMethod>(() => defaultRefundMethod(sale));
+  const [method, setMethod] = useState<RefundChoice>(() => defaultRefundMethod(sale));
+  const [creditDays, setCreditDays] = useState("");
   const [reason, setReason] = useState("");
   const [restock, setRestock] = useState(true);
   // Stable id for this dialog: a retried submit is idempotent on the server.
@@ -397,7 +516,7 @@ function RefundDialog({ sid, sale, onClose }: { sid: string; sale: Sale; onClose
           api.retail.refund(sid, sale.id, {
             id: refundId,
             lines: ret.lines,
-            method,
+            ...refundMethodInput(method, creditDays),
             reason: reason.trim() || undefined,
             restock,
             approvalPin: pin,
@@ -408,21 +527,26 @@ function RefundDialog({ sid, sale, onClose }: { sid: string; sale: Sale; onClose
       void qc.invalidateQueries({ queryKey: ["sale", sid, sale.id] });
       void qc.invalidateQueries({ queryKey: ["sales", sid] });
       void qc.invalidateQueries({ queryKey: ["inventory", sid] });
-      if (sale.customerId) void qc.invalidateQueries({ queryKey: ["customer"] });
+      if (sale.customerId) {
+        void qc.invalidateQueries({ queryKey: ["customer"] });
+        void qc.invalidateQueries({ queryKey: ["customer-points"] });
+      }
+      if (gaveCash(r) && deviceConfig().drawer) openDrawer().catch(() => undefined);
       setDone(r);
     },
   });
   const err = shown(m.error);
 
   if (done) {
-    const html = creditNoteHtml(sale, done, { timezone: store?.timezone, storePhone: store?.phone, footer: business?.receiptFooter });
+    const x = { timezone: store?.timezone, storePhone: store?.phone, footer: business?.receiptFooter };
+    const html = creditNoteHtml(sale, done, x);
     return (
       <Modal
         title={`Credit note ${done.creditNoteNo}`}
         onClose={onClose}
         footer={
           <>
-            <PrintDocButton html={html} />
+            <PrintDocButton print={() => printCreditNote(sale, done, x)} />
             <button className="primary" onClick={onClose} autoFocus>
               Done
             </button>
@@ -430,8 +554,9 @@ function RefundDialog({ sid, sale, onClose }: { sid: string; sale: Sale; onClose
         }
       >
         <p>
-          Refunded <strong>{money(done.amount, currency)}</strong> by {methodLabel[done.method]}.
+          Refunded <strong>{money(done.amount, currency)}</strong> as {refundedAs(sale, done)}.
         </p>
+        <StoreCreditCode sale={sale} refund={done} />
         <DocPreview html={html} title={done.creditNoteNo} />
       </Modal>
     );
@@ -457,16 +582,7 @@ function RefundDialog({ sid, sale, onClose }: { sid: string; sale: Sale; onClose
     >
       <ReturnTable r={ret} />
       <div className="grid2">
-        <label className="field">
-          <span>Refund method</span>
-          <select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
-            {refundMethods(sale).map((k) => (
-              <option key={k} value={k}>
-                {k === "account" ? `Off ${sale.customerName || "the customer"}'s account` : methodLabel[k]}
-              </option>
-            ))}
-          </select>
-        </label>
+        <RefundMethodFields sale={sale} label="Refund method" choice={method} onChoice={setMethod} days={creditDays} onDays={setCreditDays} />
         <label className="field">
           <span>Reason</span>
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Damaged, wrong item…" />

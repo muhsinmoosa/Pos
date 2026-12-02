@@ -25,6 +25,7 @@ import {
 import { enqueueSale, flushOutbox, onSaleSynced } from "../outbox";
 import { receiptFromSale, setCurrentReceipt } from "../receipt";
 import { sellerFrom, type InvoiceDoc } from "../invoice";
+import { useGrowthSettings } from "../growth";
 import { attributesText, findInCache, isParent, lookupCode, useRetailSettings, type Found } from "../lookup";
 import { VariantPicker } from "../pickers";
 import { formatDateTime, formatMoney, formatQty, isWeighed, parseMoney, parseQty, toMoneyInput } from "../../../format";
@@ -63,6 +64,7 @@ function saleErrorAlert(e: unknown) {
 export function RegisterScreen() {
   const { store, business, currency, pricesIncludeTax } = useStore();
   const settings = useRetailSettings(store.businessId);
+  const growth = useGrowthSettings(store.businessId);
   const approve = useApproval();
   const { width } = useWindowDimensions();
   const wide = width >= 900;
@@ -599,6 +601,9 @@ export function RegisterScreen() {
         currency={currency}
         busy={submitting}
         accountCredit={customer ? creditLeft(customer) : 0}
+        customer={customer}
+        growth={growth}
+        refId={saleId.current}
         onClose={() => setPaying(false)}
         onComplete={complete}
       />
