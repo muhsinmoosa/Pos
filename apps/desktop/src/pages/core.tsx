@@ -22,7 +22,7 @@ export const CORE_PAGES: CorePage[] = [
   { path: "vouchers", label: "Vouchers", icon: "🎟️", element: <VouchersPage />, show: () => true },
   { path: "shifts", label: "Shift", icon: "💵", element: <ShiftsPage />, show: () => true },
   { path: "suppliers", label: "Suppliers", icon: "🚚", element: <SuppliersPage />, show: (can) => can.manager },
-  { path: "reports", label: "Reports", icon: "📊", element: <CoreReportsPage />, show: (can) => can.manager },
+  { path: "sales-tax", label: "Sales & tax", icon: "📈", element: <CoreReportsPage />, show: (can) => can.manager },
   { path: "messages", label: "Messages", icon: "✉️", element: <MessagesPage />, show: (can) => can.admin },
   { path: "audit", label: "Audit log", icon: "🛡️", element: <AuditPage />, show: (can) => can.admin },
 ];
