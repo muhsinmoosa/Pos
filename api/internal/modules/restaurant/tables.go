@@ -19,20 +19,22 @@ type Table struct {
 	Area   string `json:"area"`
 	Seats  int    `json:"seats"`
 	Active bool   `json:"active"`
+	// QRToken is in the code printed on the table (QR ordering); null until one is made.
+	QRToken *string `json:"qrToken"`
 }
 
 func (s *Service) Tables(ctx context.Context, userID, storeID string) ([]Table, error) {
 	if err := s.biz.RequireStore(ctx, userID, authz.CanView, storeID); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, name, area, seats, active FROM restaurant_tables WHERE store_id = $1 AND active
+	rows, err := s.pool.Query(ctx, `SELECT id, name, area, seats, active, qr_token FROM restaurant_tables WHERE store_id = $1 AND active
 		ORDER BY area, length(name), name`, storeID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Table, error) {
 		var t Table
-		return t, r.Scan(&t.ID, &t.Name, &t.Area, &t.Seats, &t.Active)
+		return t, r.Scan(&t.ID, &t.Name, &t.Area, &t.Seats, &t.Active, &t.QRToken)
 	})
 }
 
@@ -91,13 +93,17 @@ type FloorTable struct {
 }
 
 type OrderSummary struct {
-	ID         string    `json:"id"`
-	Number     int64     `json:"number"`
-	Status     string    `json:"status"`
-	Covers     int       `json:"covers"`
-	Total      int64     `json:"total"`
-	Unsent     int       `json:"unsent"`    // lines not sent to the kitchen yet
-	ReadyKOTs  int       `json:"readyKots"` // tickets ready to serve
+	ID        string `json:"id"`
+	Number    int64  `json:"number"`
+	Status    string `json:"status"`
+	Covers    int    `json:"covers"`
+	Total     int64  `json:"total"`
+	Unsent    int    `json:"unsent"`    // lines not sent to the kitchen yet
+	ReadyKOTs int    `json:"readyKots"` // tickets ready to serve
+	// GuestLines are items guests ordered from the QR code, waiting for a waiter.
+	GuestLines int `json:"guestLines"`
+	// Checks split off this order that are still unpaid.
+	Checks     int       `json:"checks"`
 	OpenedAt   time.Time `json:"openedAt"`
 	WaiterName string    `json:"waiterName"`
 }
@@ -115,8 +121,10 @@ func (s *Service) Floor(ctx context.Context, userID, storeID string) ([]FloorTab
 	}
 	rows, err := s.pool.Query(ctx, `SELECT o.table_id, o.id, o.number, o.status, o.covers, o.total, o.created_at,
 		COALESCE(NULLIF(u.name, ''), u.email, ''),
-		(SELECT count(*) FROM restaurant_order_lines l WHERE l.order_id = o.id AND l.kot_id IS NULL AND NOT l.voided),
-		(SELECT count(*) FROM restaurant_kots k WHERE k.order_id = o.id AND k.status = 'ready')
+		(SELECT count(*) FROM restaurant_order_lines l WHERE l.order_id = o.id AND l.kot_id IS NULL AND NOT l.voided AND l.accepted),
+		(SELECT count(*) FROM restaurant_kots k WHERE k.order_id = o.id AND k.status = 'ready'),
+		(SELECT count(*) FROM restaurant_order_lines l WHERE l.order_id = o.id AND l.guest AND NOT l.accepted AND NOT l.voided),
+		(SELECT count(*) FROM restaurant_orders c WHERE c.parent_id = o.id AND c.status IN ('open', 'billed'))
 		FROM restaurant_orders o LEFT JOIN users u ON u.id = o.created_by
 		WHERE o.store_id = $1 AND o.table_id IS NOT NULL AND o.status IN ('open', 'billed')`, storeID)
 	if err != nil {
@@ -127,7 +135,7 @@ func (s *Service) Floor(ctx context.Context, userID, storeID string) ([]FloorTab
 		var tableID string
 		var o OrderSummary
 		if err := rows.Scan(&tableID, &o.ID, &o.Number, &o.Status, &o.Covers, &o.Total, &o.OpenedAt, &o.WaiterName,
-			&o.Unsent, &o.ReadyKOTs); err != nil {
+			&o.Unsent, &o.ReadyKOTs, &o.GuestLines, &o.Checks); err != nil {
 			return nil, err
 		}
 		if i, ok := idx[tableID]; ok {

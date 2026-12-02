@@ -154,15 +154,15 @@ func (h *handlers) register(r module.Routes) {
 		}
 	})
 	p.POST("/orders/:oid/lines/:lid/void", func(c *gin.Context) {
-		var in struct {
-			Reason string `json:"reason"`
-		}
+		var in VoidInput
 		_ = c.ShouldBindJSON(&in)
-		v, err := s.VoidLine(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), c.Param("lid"), in.Reason)
+		v, err := s.VoidLine(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), c.Param("lid"), in)
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 	p.POST("/orders/:oid/kot", func(c *gin.Context) {
-		v, err := s.SendKOT(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"))
+		var in KOTInput
+		_ = c.ShouldBindJSON(&in)
+		v, err := s.SendKOT(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 	p.POST("/orders/:oid/move", func(c *gin.Context) {
@@ -175,15 +175,15 @@ func (h *handlers) register(r module.Routes) {
 		}
 	})
 	p.POST("/orders/:oid/bill", func(c *gin.Context) {
-		var in struct {
-			DiscountBps int `json:"discountBps"`
-		}
+		var in BillInput
 		_ = c.ShouldBindJSON(&in)
-		v, err := s.Bill(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in.DiscountBps)
+		v, err := s.Bill(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 	p.POST("/orders/:oid/reopen", func(c *gin.Context) {
-		v, err := s.Reopen(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"))
+		var in ApprovalInput
+		_ = c.ShouldBindJSON(&in)
+		v, err := s.Reopen(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 	p.POST("/orders/:oid/payments", func(c *gin.Context) {
@@ -194,11 +194,54 @@ func (h *handlers) register(r module.Routes) {
 		}
 	})
 	p.POST("/orders/:oid/cancel", func(c *gin.Context) {
-		var in struct {
-			Reason string `json:"reason"`
-		}
+		var in ApprovalInput
 		_ = c.ShouldBindJSON(&in)
-		v, err := s.Cancel(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in.Reason)
+		v, err := s.Cancel(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/orders/:oid/customer", func(c *gin.Context) {
+		var in struct {
+			CustomerID string `json:"customerId"`
+		}
+		if bind(c, &in) {
+			v, err := s.SetCustomer(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in.CustomerID)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/orders/:oid/service-charge", func(c *gin.Context) {
+		var in struct {
+			Bps int `json:"bps"`
+		}
+		if bind(c, &in) {
+			v, err := s.SetServiceCharge(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in.Bps)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/orders/:oid/split", func(c *gin.Context) {
+		var in SplitInput
+		if bind(c, &in) {
+			v, err := s.Split(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/orders/:oid/merge", func(c *gin.Context) {
+		var in struct {
+			OrderID string `json:"orderId"`
+		}
+		if bind(c, &in) {
+			v, err := s.Merge(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in.OrderID)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/orders/:oid/guest-lines", func(c *gin.Context) {
+		var in GuestLinesInput
+		if bind(c, &in) {
+			v, err := s.ReviewGuestLines(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.GET("/orders/:oid/invoice", func(c *gin.Context) {
+		v, err := s.Invoice(c.Request.Context(), uid(c), c.Param("sid"), c.Param("oid"))
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 	// Online orders: accept / ready / dispatched / completed / cancelled (the platform is told).
@@ -242,5 +285,151 @@ func (h *handlers) register(r module.Routes) {
 	p.GET("/reports/daily", func(c *gin.Context) {
 		v, err := s.Daily(c.Request.Context(), uid(c), c.Param("sid"), c.Query("date"))
 		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.GET("/reports/wastage", func(c *gin.Context) {
+		v, err := s.WastageReport(c.Request.Context(), uid(c), c.Param("sid"), c.Query("from"), c.Query("to"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+
+	p.GET("/settings", func(c *gin.Context) {
+		v, err := s.OutletSettings(c.Request.Context(), uid(c), c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.PUT("/settings", func(c *gin.Context) {
+		var in Settings
+		if bind(c, &in) {
+			v, err := s.SaveSettings(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/tables/:tid/qr", func(c *gin.Context) {
+		v, err := s.NewTableQR(c.Request.Context(), uid(c), c.Param("sid"), c.Param("tid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+
+	// Reservations and the waitlist.
+	p.GET("/reservations", func(c *gin.Context) {
+		v, err := s.Reservations(c.Request.Context(), uid(c), c.Param("sid"), c.Query("date"), c.Query("active") == "true")
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/reservations", func(c *gin.Context) {
+		var in ReservationInput
+		if bind(c, &in) {
+			v, err := s.CreateReservation(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.PUT("/reservations/:rid", func(c *gin.Context) {
+		var in ReservationInput
+		if bind(c, &in) {
+			v, err := s.UpdateReservation(c.Request.Context(), uid(c), c.Param("sid"), c.Param("rid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/reservations/:rid/seat", func(c *gin.Context) {
+		var in SeatInput
+		_ = c.ShouldBindJSON(&in)
+		v, err := s.Seat(c.Request.Context(), uid(c), c.Param("sid"), c.Param("rid"), in)
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+
+	// Buying ingredients (core can_purchase).
+	p.GET("/purchase-orders", func(c *gin.Context) {
+		v, err := s.PurchaseOrders(c.Request.Context(), uid(c), c.Param("sid"), c.Query("status"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/purchase-orders", func(c *gin.Context) {
+		var in PurchaseOrderInput
+		if bind(c, &in) {
+			v, err := s.CreatePurchaseOrder(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/purchase-orders/:pid", func(c *gin.Context) {
+		v, err := s.PurchaseOrder(c.Request.Context(), uid(c), c.Param("sid"), c.Param("pid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/purchase-orders/:pid/cancel", func(c *gin.Context) {
+		v, err := s.CancelPurchaseOrder(c.Request.Context(), uid(c), c.Param("sid"), c.Param("pid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.GET("/goods-receipts", func(c *gin.Context) {
+		v, err := s.GoodsReceipts(c.Request.Context(), uid(c), c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/goods-receipts", func(c *gin.Context) {
+		var in GoodsReceiptInput
+		if bind(c, &in) {
+			v, err := s.ReceiveGoods(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/goods-receipts/:gid", func(c *gin.Context) {
+		v, err := s.GoodsReceipt(c.Request.Context(), uid(c), c.Param("sid"), c.Param("gid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+
+	// Prep production, wastage and stock counts.
+	p.GET("/production", func(c *gin.Context) {
+		v, err := s.Productions(c.Request.Context(), uid(c), c.Param("sid"), c.Query("date"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/production", func(c *gin.Context) {
+		var in ProductionInput
+		if bind(c, &in) {
+			v, err := s.Produce(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.POST("/wastage", func(c *gin.Context) {
+		var in WastageInput
+		if bind(c, &in) {
+			v, err := s.Waste(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/stock-counts", func(c *gin.Context) {
+		v, err := s.StockCounts(c.Request.Context(), uid(c), c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/stock-counts", func(c *gin.Context) {
+		var in StockCountInput
+		if bind(c, &in) {
+			v, err := s.CountStock(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/stock-counts/:cid", func(c *gin.Context) {
+		v, err := s.StockCount(c.Request.Context(), uid(c), c.Param("sid"), c.Param("cid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+}
+
+// registerPublic: QR table ordering, authenticated by the table's secret token (/public/restaurant/qr/:token).
+func (h *handlers) registerPublic(r gin.IRoutes) {
+	s := h.svc
+	r.GET("/qr/:token", func(c *gin.Context) {
+		if _, err := s.qrLookup(c.Request.Context(), c.Param("token")); err != nil {
+			c.Data(http.StatusNotFound, "text/html; charset=utf-8", []byte("<!doctype html><title>Not found</title><p>This table code isn't taking orders."))
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(guestPage))
+	})
+	r.GET("/qr/:token/menu", func(c *gin.Context) {
+		v, err := s.GuestMenu(c.Request.Context(), c.Param("token"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	r.GET("/qr/:token/order", func(c *gin.Context) {
+		v, err := s.GuestOrder(c.Request.Context(), c.Param("token"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	r.POST("/qr/:token/order", func(c *gin.Context) {
+		var in GuestOrderInput
+		if bind(c, &in) {
+			v, err := s.PlaceGuestOrder(c.Request.Context(), c.Param("token"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
 	})
 }

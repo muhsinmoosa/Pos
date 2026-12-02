@@ -20,6 +20,11 @@ type Ingredient struct {
 	Unit      string    `json:"unit"` // g | kg | ml | l | each
 	Cost      int64     `json:"cost"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// Prep (semi-finished) items, such as a gravy several dishes use, are made in batches: one batch of Yield (in
+	// Unit) uses PrepRecipe. Production entries make them; dishes use them like any ingredient.
+	Prep       bool         `json:"prep"`
+	Yield      float64      `json:"yield"`
+	PrepRecipe []RecipeLine `json:"prepRecipe"`
 }
 
 var units = map[string]bool{"g": true, "kg": true, "ml": true, "l": true, "each": true}
@@ -28,15 +33,54 @@ func (s *Service) Ingredients(ctx context.Context, userID, businessID string) ([
 	if _, err := s.biz.Get(ctx, userID, businessID); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, name, unit, cost, updated_at FROM restaurant_ingredients
+	rows, err := s.pool.Query(ctx, `SELECT id, name, unit, cost, updated_at, prep, yield_milli FROM restaurant_ingredients
 		WHERE business_id = $1 AND NOT archived ORDER BY lower(name)`, businessID)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Ingredient, error) {
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Ingredient, error) {
 		var g Ingredient
-		return g, r.Scan(&g.ID, &g.Name, &g.Unit, &g.Cost, &g.UpdatedAt)
+		var y int64
+		err := r.Scan(&g.ID, &g.Name, &g.Unit, &g.Cost, &g.UpdatedAt, &g.Prep, &y)
+		g.Yield, g.PrepRecipe = qty.FromMilli(y), []RecipeLine{}
+		return g, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return out, s.loadPrepLines(ctx, out)
+}
+
+func (s *Service) loadPrepLines(ctx context.Context, list []Ingredient) error {
+	idx := map[string]int{}
+	ids := []string{}
+	for i := range list {
+		list[i].PrepRecipe = []RecipeLine{}
+		if list[i].Prep {
+			idx[list[i].ID] = i
+			ids = append(ids, list[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT p.prep_id, g.id, g.name, g.unit, p.quantity_milli FROM restaurant_prep_lines p
+		JOIN restaurant_ingredients g ON g.id = p.ingredient_id WHERE p.prep_id = ANY($1::uuid[]) ORDER BY g.name`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid string
+		var r RecipeLine
+		var m int64
+		if err := rows.Scan(&pid, &r.IngredientID, &r.Name, &r.Unit, &m); err != nil {
+			return err
+		}
+		r.Quantity = qty.FromMilli(m)
+		list[idx[pid]].PrepRecipe = append(list[idx[pid]].PrepRecipe, r)
+	}
+	return rows.Err()
 }
 
 // SaveIngredient creates (id "") or updates an ingredient. The unit can't change once recipes use it.
@@ -54,10 +98,13 @@ func (s *Service) SaveIngredient(ctx context.Context, userID, businessID, id str
 	if in.Cost < 0 {
 		return Ingredient{}, apperr.Invalidf("cost", "0 or more")
 	}
-	var err error
+	yield, err := in.cleanPrep()
+	if err != nil {
+		return Ingredient{}, err
+	}
 	if id == "" {
-		err = s.pool.QueryRow(ctx, `INSERT INTO restaurant_ingredients (business_id, name, unit, cost) VALUES ($1, $2, $3, $4)
-			RETURNING id, updated_at`, businessID, in.Name, in.Unit, in.Cost).Scan(&in.ID, &in.UpdatedAt)
+		err = s.pool.QueryRow(ctx, `INSERT INTO restaurant_ingredients (business_id, name, unit, cost, prep, yield_milli) VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, updated_at`, businessID, in.Name, in.Unit, in.Cost, in.Prep, yield).Scan(&in.ID, &in.UpdatedAt)
 	} else {
 		if !apperr.IsUUID(id) {
 			return Ingredient{}, apperr.ErrNotFound
@@ -76,13 +123,22 @@ func (s *Service) SaveIngredient(ctx context.Context, userID, businessID, id str
 			return Ingredient{}, apperr.Invalidf("unit", "recipes use this ingredient in "+oldUnit+": change them first")
 		}
 		in.ID = id
-		err = s.pool.QueryRow(ctx, `UPDATE restaurant_ingredients SET name = $3, unit = $4, cost = $5, updated_at = now()
-			WHERE id = $1 AND business_id = $2 RETURNING updated_at`, id, businessID, in.Name, in.Unit, in.Cost).Scan(&in.UpdatedAt)
+		err = s.pool.QueryRow(ctx, `UPDATE restaurant_ingredients SET name = $3, unit = $4, cost = $5, prep = $6, yield_milli = $7,
+			updated_at = now() WHERE id = $1 AND business_id = $2 RETURNING updated_at`, id, businessID, in.Name, in.Unit, in.Cost,
+			in.Prep, yield).Scan(&in.UpdatedAt)
 	}
 	if _, ok := apperr.UniqueViolation(err); ok {
 		return Ingredient{}, &apperr.Conflict{Field: "name", Message: "an ingredient with this name exists"}
 	}
-	return in, err
+	if err != nil {
+		return Ingredient{}, err
+	}
+	if err := s.savePrepLines(ctx, businessID, in); err != nil {
+		return Ingredient{}, err
+	}
+	list := []Ingredient{in}
+	err = s.loadPrepLines(ctx, list)
+	return list[0], err
 }
 
 // ArchiveIngredient removes an ingredient no recipe uses any more.
@@ -271,14 +327,22 @@ func (s *Service) Movements(ctx context.Context, userID, storeID, ingredientID s
 	})
 }
 
+// lineUseSQL is what each line of a KOT uses: its dish's recipe scaled by its variant, or its combo parts' recipes
+// ($1 = the KOT). Columns: ingredient, thousandths.
+const lineUseSQL = `SELECT r.ingredient_id, r.quantity_milli::numeric * l.quantity_milli / 1000 * l.recipe_scale_milli / 1000 AS milli
+	FROM restaurant_order_lines l JOIN restaurant_recipe_lines r ON r.item_id = l.item_id
+	WHERE l.kot_id = $1 AND NOT l.voided
+	UNION ALL
+	SELECT r.ingredient_id, r.quantity_milli::numeric * l.quantity_milli / 1000 * (p->>'quantity')::numeric
+	FROM restaurant_order_lines l CROSS JOIN LATERAL jsonb_array_elements(l.parts) p
+	JOIN restaurant_recipe_lines r ON r.item_id = (p->>'itemId')::uuid
+	WHERE l.kot_id = $1 AND NOT l.voided`
+
 // consumeKOT deducts (sign −1) or returns (+1) the ingredients a KOT's lines use, per their dishes' recipes.
 func consumeKOT(ctx context.Context, tx pgx.Tx, storeID, kotID, userID string, sign int64, reason string) error {
-	rows, err := tx.Query(ctx, `SELECT r.ingredient_id, s.business_id, sum(r.quantity_milli * l.quantity_milli / 1000)
-		FROM restaurant_order_lines l
-		JOIN restaurant_recipe_lines r ON r.item_id = l.item_id
-		JOIN stores s ON s.id = $2
-		WHERE l.kot_id = $1 AND NOT l.voided
-		GROUP BY r.ingredient_id, s.business_id ORDER BY r.ingredient_id`, kotID, storeID)
+	rows, err := tx.Query(ctx, `SELECT u.ingredient_id, s.business_id, round(sum(u.milli))::bigint
+		FROM (`+lineUseSQL+`) u JOIN stores s ON s.id = $2
+		GROUP BY u.ingredient_id, s.business_id ORDER BY u.ingredient_id`, kotID, storeID)
 	if err != nil {
 		return err
 	}

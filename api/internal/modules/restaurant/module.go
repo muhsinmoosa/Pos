@@ -104,8 +104,9 @@ func (m *Module) Routes(r module.Routes) {
 	}
 }
 
-// PublicRoutes: provider webhooks (authenticated by the secret token in their URL).
+// PublicRoutes: QR table ordering and provider webhooks (each authenticated by the secret token in its URL).
 func (m *Module) PublicRoutes(r module.PublicRoutes) {
+	(&handlers{svc: m.svc}).registerPublic(r.Group)
 	if m.online != nil {
 		online.NewHandlers(m.online).RegisterPublic(r.Group)
 	}

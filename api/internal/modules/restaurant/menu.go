@@ -20,20 +20,25 @@ type Category struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Position int    `json:"position"`
+	// Channels (dine_in, takeaway, delivery, online) its dishes are sold on, empty = all; dishes may narrow it.
+	Channels []string `json:"channels"`
+	// Time of day at the outlet ("HH:MM") its dishes are served, both null = all day (breakfast 07:00–11:00).
+	AvailableFrom *string `json:"availableFrom"`
+	AvailableTo   *string `json:"availableTo"`
 }
 
 func (s *Service) Categories(ctx context.Context, userID, businessID string) ([]Category, error) {
 	if _, err := s.biz.Get(ctx, userID, businessID); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, name, position FROM restaurant_categories WHERE business_id = $1
-		ORDER BY position, lower(name)`, businessID)
+	rows, err := s.pool.Query(ctx, `SELECT id, name, position, channels, to_char(available_from, 'HH24:MI'),
+		to_char(available_to, 'HH24:MI') FROM restaurant_categories WHERE business_id = $1 ORDER BY position, lower(name)`, businessID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Category, error) {
 		var c Category
-		return c, r.Scan(&c.ID, &c.Name, &c.Position)
+		return c, r.Scan(&c.ID, &c.Name, &c.Position, &c.Channels, &c.AvailableFrom, &c.AvailableTo)
 	})
 }
 
@@ -47,23 +52,34 @@ func (s *Service) SaveCategory(ctx context.Context, userID, businessID, id strin
 		return Category{}, apperr.Invalidf("name", "1–80 characters")
 	}
 	var err error
+	if in.Channels, err = cleanChannels("channels", in.Channels); err != nil {
+		return Category{}, err
+	}
+	if in.AvailableFrom, in.AvailableTo, err = cleanWindow(in.AvailableFrom, in.AvailableTo); err != nil {
+		return Category{}, err
+	}
 	if id == "" {
-		err = s.pool.QueryRow(ctx, `INSERT INTO restaurant_categories (business_id, name, position) VALUES ($1, $2, $3) RETURNING id`,
-			businessID, in.Name, in.Position).Scan(&in.ID)
+		err = s.pool.QueryRow(ctx, `INSERT INTO restaurant_categories (business_id, name, position, channels, available_from, available_to)
+			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+			businessID, in.Name, in.Position, in.Channels, in.AvailableFrom, in.AvailableTo).Scan(&in.ID)
 	} else {
 		if !apperr.IsUUID(id) {
 			return Category{}, apperr.ErrNotFound
 		}
 		in.ID = id
 		var tag interface{ RowsAffected() int64 }
-		tag, err = s.pool.Exec(ctx, `UPDATE restaurant_categories SET name = $3, position = $4 WHERE id = $1 AND business_id = $2`,
-			id, businessID, in.Name, in.Position)
+		tag, err = s.pool.Exec(ctx, `UPDATE restaurant_categories SET name = $3, position = $4, channels = $5, available_from = $6,
+			available_to = $7 WHERE id = $1 AND business_id = $2`, id, businessID, in.Name, in.Position, in.Channels, in.AvailableFrom,
+			in.AvailableTo)
 		if err == nil && tag.RowsAffected() == 0 {
 			return Category{}, apperr.ErrNotFound
 		}
 	}
 	if _, ok := apperr.UniqueViolation(err); ok {
 		return Category{}, &apperr.Conflict{Field: "name", Message: "a category with this name exists"}
+	}
+	if err == nil {
+		s.menuChanged(ctx, businessID)
 	}
 	return in, err
 }
@@ -84,19 +100,30 @@ func (s *Service) DeleteCategory(ctx context.Context, userID, businessID, id str
 
 // Item is a dish or drink on the menu.
 type Item struct {
-	ID          string        `json:"id"`
-	CategoryID  *string       `json:"categoryId"`
-	Name        string        `json:"name"`
-	ShortCode   string        `json:"shortCode"`
-	Description string        `json:"description"`
-	Price       int64         `json:"price"`
-	TaxRateBps  int           `json:"taxRateBps"`
-	FoodType    string        `json:"foodType"` // veg | non_veg | egg
-	Station     string        `json:"station"`  // kitchen, bar…: KOTs are split by station
-	Active      bool          `json:"active"`
-	Recipe      []RecipeLine  `json:"recipe"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
-	Outlet      *OutletStatus `json:"outlet,omitempty"` // in the outlet menu
+	ID          string  `json:"id"`
+	CategoryID  *string `json:"categoryId"`
+	Name        string  `json:"name"`
+	ShortCode   string  `json:"shortCode"`
+	Description string  `json:"description"`
+	Price       int64   `json:"price"`
+	TaxRateBps  int     `json:"taxRateBps"` // used when no tax rate is chosen
+	TaxRateID   *string `json:"taxRateId"`  // a core tax rate (components, inter-region)
+	TaxCode     string  `json:"taxCode"`    // HSN / SAC
+	FoodType    string  `json:"foodType"`   // veg | non_veg | egg
+	Station     string  `json:"station"`    // kitchen, bar…: KOTs are split by station
+	Kind        string  `json:"kind"`       // dish | combo
+	// Packaging charge per portion on takeaway and delivery orders.
+	PackagingCharge int64         `json:"packagingCharge"`
+	Channels        []string      `json:"channels"` // empty = the category's (or every channel)
+	AvailableFrom   *string       `json:"availableFrom"`
+	AvailableTo     *string       `json:"availableTo"`
+	Active          bool          `json:"active"`
+	Recipe          []RecipeLine  `json:"recipe"`
+	Variants        []Variant     `json:"variants"`
+	AddonGroups     []AddonGroup  `json:"addonGroups"`
+	ComboParts      []ComboPart   `json:"comboParts"`
+	UpdatedAt       time.Time     `json:"updatedAt"`
+	Outlet          *OutletStatus `json:"outlet,omitempty"` // in the outlet menu
 }
 
 // OutletStatus is a dish at one outlet: its price there and whether it can be ordered now.
@@ -108,7 +135,11 @@ type OutletStatus struct {
 	Enabled bool `json:"enabled"`
 	// Portions the ingredients on hand allow; null when the dish has no recipe (stock not tracked).
 	PortionsLeft *int64 `json:"portionsLeft"`
-	// Enabled and (no recipe or at least one portion left).
+	// Inside the dish's serving hours now (its own, else its category's).
+	InWindow bool `json:"inWindow"`
+	// The channels it is sold on here (its own, else its category's; empty = all).
+	Channels []string `json:"channels"`
+	// Enabled, in its serving hours and (no recipe or at least one portion left).
 	Available bool `json:"available"`
 }
 
@@ -119,13 +150,15 @@ type RecipeLine struct {
 	Quantity     float64 `json:"quantity"` // per portion, in the ingredient's unit
 }
 
-const itemCols = `i.id, i.category_id, i.name, i.short_code, i.description, i.price, i.tax_rate_bps, i.food_type,
-	i.station, i.active, i.updated_at`
+const itemCols = `i.id, i.category_id, i.name, i.short_code, i.description, i.price, i.tax_rate_bps, i.tax_rate_id, i.tax_code,
+	i.food_type, i.station, i.kind, i.packaging_charge, i.channels, to_char(i.available_from, 'HH24:MI'),
+	to_char(i.available_to, 'HH24:MI'), i.active, i.updated_at`
 
 func scanItem(row pgx.Row, extra ...any) (Item, error) {
 	var it Item
 	err := row.Scan(append([]any{&it.ID, &it.CategoryID, &it.Name, &it.ShortCode, &it.Description, &it.Price, &it.TaxRateBps,
-		&it.FoodType, &it.Station, &it.Active, &it.UpdatedAt}, extra...)...)
+		&it.TaxRateID, &it.TaxCode, &it.FoodType, &it.Station, &it.Kind, &it.PackagingCharge, &it.Channels, &it.AvailableFrom,
+		&it.AvailableTo, &it.Active, &it.UpdatedAt}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return it, apperr.ErrNotFound
 	}
@@ -138,11 +171,22 @@ type ItemInput struct {
 	ShortCode   string       `json:"shortCode"`
 	Description string       `json:"description"`
 	Price       int64        `json:"price"`
-	TaxRateBps  *int         `json:"taxRateBps"` // default 500 (5% GST)
+	TaxRateBps  *int         `json:"taxRateBps"` // default 500, used when no tax rate is chosen
+	TaxRateID   string       `json:"taxRateId"`  // "" = none
+	TaxCode     string       `json:"taxCode"`
 	FoodType    string       `json:"foodType"`
 	Station     string       `json:"station"`
+	Kind        string       `json:"kind"` // dish (default) | combo
 	Active      *bool        `json:"active"`
 	Recipe      []RecipeLine `json:"recipe"` // ingredientId + quantity; replaces the recipe when not nil
+
+	PackagingCharge int64        `json:"packagingCharge"`
+	Channels        []string     `json:"channels"`
+	AvailableFrom   *string      `json:"availableFrom"`
+	AvailableTo     *string      `json:"availableTo"`
+	Variants        []Variant    `json:"variants"` // replace the dish's variants when not nil (keep ids to keep them)
+	AddonGroups     []AddonGroup `json:"addonGroups"`
+	ComboParts      []ComboPart  `json:"comboParts"` // combos: the dishes in it
 }
 
 var (
@@ -196,6 +240,28 @@ func (in *ItemInput) clean() error {
 		t := true
 		in.Active = &t
 	}
+	if in.TaxCode = strings.TrimSpace(in.TaxCode); utf8.RuneCountInString(in.TaxCode) > 20 {
+		return apperr.Invalidf("taxCode", "up to 20 characters")
+	}
+	if in.PackagingCharge < 0 {
+		return apperr.Invalidf("packagingCharge", "0 or more")
+	}
+	if in.Kind == "" {
+		in.Kind = "dish"
+	}
+	if in.Kind != "dish" && in.Kind != "combo" {
+		return apperr.Invalidf("kind", "dish or combo")
+	}
+	var err error
+	if in.Channels, err = cleanChannels("channels", in.Channels); err != nil {
+		return err
+	}
+	if in.AvailableFrom, in.AvailableTo, err = cleanWindow(in.AvailableFrom, in.AvailableTo); err != nil {
+		return err
+	}
+	if err := in.cleanOptions(); err != nil {
+		return err
+	}
 	if len(in.Recipe) > 50 {
 		return apperr.Invalidf("recipe", "at most 50 ingredients")
 	}
@@ -240,6 +306,13 @@ func (s *Service) SaveItem(ctx context.Context, userID, businessID, id string, i
 	if err := in.clean(); err != nil {
 		return Item{}, err
 	}
+	if err := s.biz.CheckTaxRate(ctx, s.pool, businessID, in.TaxRateID); err != nil {
+		return Item{}, err
+	}
+	var rateID *string
+	if in.TaxRateID != "" {
+		rateID = &in.TaxRateID
+	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		wasActive := false
 		if id != "" {
@@ -265,16 +338,23 @@ func (s *Service) SaveItem(ctx context.Context, userID, businessID, id string, i
 		var err error
 		if id == "" {
 			err = tx.QueryRow(ctx, `INSERT INTO restaurant_items (business_id, category_id, name, short_code, description, price,
-				tax_rate_bps, food_type, station, active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+				tax_rate_bps, food_type, station, active, tax_rate_id, tax_code, kind, packaging_charge, channels, available_from,
+				available_to) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id`,
 				businessID, in.CategoryID, in.Name, in.ShortCode, in.Description, in.Price, *in.TaxRateBps, in.FoodType,
-				in.Station, *in.Active).Scan(&id)
+				in.Station, *in.Active, rateID, in.TaxCode, in.Kind, in.PackagingCharge, in.Channels, in.AvailableFrom,
+				in.AvailableTo).Scan(&id)
 		} else {
 			_, err = tx.Exec(ctx, `UPDATE restaurant_items SET category_id = $3, name = $4, short_code = $5, description = $6,
-				price = $7, tax_rate_bps = $8, food_type = $9, station = $10, active = $11, updated_at = now()
+				price = $7, tax_rate_bps = $8, food_type = $9, station = $10, active = $11, tax_rate_id = $12, tax_code = $13,
+				kind = $14, packaging_charge = $15, channels = $16, available_from = $17, available_to = $18, updated_at = now()
 				WHERE id = $1 AND business_id = $2`, id, businessID, in.CategoryID, in.Name, in.ShortCode, in.Description,
-				in.Price, *in.TaxRateBps, in.FoodType, in.Station, *in.Active)
+				in.Price, *in.TaxRateBps, in.FoodType, in.Station, *in.Active, rateID, in.TaxCode, in.Kind, in.PackagingCharge,
+				in.Channels, in.AvailableFrom, in.AvailableTo)
 		}
 		if err != nil {
+			return err
+		}
+		if err := saveOptions(ctx, tx, businessID, id, &in); err != nil {
 			return err
 		}
 		if in.Recipe == nil {
@@ -336,9 +416,14 @@ func (s *Service) item(ctx context.Context, businessID, id string) (Item, error)
 	return list[0], err
 }
 
+// loadRecipes fills recipes, variants, add-ons and combo parts.
+
 func (s *Service) loadRecipes(ctx context.Context, list []Item) error {
 	if len(list) == 0 {
 		return nil
+	}
+	if err := s.loadOptions(ctx, s.pool, list); err != nil {
+		return err
 	}
 	idx := map[string]int{}
 	ids := make([]string, len(list))
@@ -386,20 +471,34 @@ func (s *Service) Items(ctx context.Context, userID, businessID string, activeOn
 	return out, s.loadRecipes(ctx, out)
 }
 
-// outletMenuSQL: active dishes with the outlet's price, staff switch and portions left ($1 business, $2 store).
+// outletMenuSQL: active dishes with the outlet's price, staff switch, portions left and their category's channels
+// and hours ($1 business, $2 store).
 const outletMenuSQL = `SELECT ` + itemCols + `, COALESCE(o.price_override, i.price), o.price_override, COALESCE(o.available, true),
 	(SELECT min(GREATEST(COALESCE(st.quantity_milli, 0), 0) / r.quantity_milli) FROM restaurant_recipe_lines r
 		LEFT JOIN restaurant_ingredient_stock st ON st.store_id = $2 AND st.ingredient_id = r.ingredient_id
-		WHERE r.item_id = i.id)
+		WHERE r.item_id = i.id),
+	COALESCE(c.channels, '{}'), to_char(c.available_from, 'HH24:MI'), to_char(c.available_to, 'HH24:MI')
 	FROM restaurant_items i
 	LEFT JOIN restaurant_item_outlet o ON o.store_id = $2 AND o.item_id = i.id
 	LEFT JOIN restaurant_categories c ON c.id = i.category_id
 	WHERE i.business_id = $1 AND i.active`
 
-func scanOutletItem(row pgx.Row) (Item, error) {
+// scanOutletItem reads a row of outletMenuSQL; now is the outlet's local time of day ("15:04").
+func scanOutletItem(row pgx.Row, now string) (Item, error) {
 	var st OutletStatus
-	it, err := scanItem(row, &st.Price, &st.PriceOverride, &st.Enabled, &st.PortionsLeft)
-	st.Available = st.Enabled && (st.PortionsLeft == nil || *st.PortionsLeft > 0)
+	var catChannels []string
+	var catFrom, catTo *string
+	it, err := scanItem(row, &st.Price, &st.PriceOverride, &st.Enabled, &st.PortionsLeft, &catChannels, &catFrom, &catTo)
+	st.Channels = it.Channels
+	if len(st.Channels) == 0 {
+		st.Channels = catChannels
+	}
+	from, to := it.AvailableFrom, it.AvailableTo
+	if from == nil {
+		from, to = catFrom, catTo
+	}
+	st.InWindow = inWindow(now, from, to)
+	st.Available = st.Enabled && st.InWindow && (st.PortionsLeft == nil || *st.PortionsLeft > 0)
 	it.Outlet = &st
 	return it, err
 }
@@ -417,22 +516,83 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// outletMenu lists the outlet's menu (only the given item IDs when ids is not nil).
+// localNow is the outlet's current time.
+func (s *Service) localNow(ctx context.Context, q querier, storeID string) (time.Time, error) {
+	var tzName string
+	if err := q.QueryRow(ctx, `SELECT timezone FROM stores WHERE id = $1`, storeID).Scan(&tzName); err != nil {
+		return time.Time{}, err
+	}
+	tz, err := time.LoadLocation(tzName)
+	if err != nil {
+		tz = time.UTC
+	}
+	return s.now().In(tz), nil
+}
+
+// outletMenu lists the outlet's menu with variants, add-ons and combo parts (only the given item IDs when ids is
+// not nil). Combos are available when their parts are, and as many as their parts allow.
 func (s *Service) outletMenu(ctx context.Context, q querier, storeID string, ids []string) ([]Item, error) {
 	businessID, err := s.biz.StoreBusiness(ctx, storeID)
 	if err != nil {
 		return nil, err
 	}
-	sql, args := outletMenuSQL, []any{businessID, storeID}
-	if ids != nil {
-		sql += ` AND i.id = ANY($3::uuid[])`
-		args = append(args, ids)
-	}
-	rows, err := q.Query(ctx, sql+` ORDER BY c.position NULLS LAST, lower(c.name), lower(i.name)`, args...)
+	now, err := s.localNow(ctx, q, storeID)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Item, error) { return scanOutletItem(r) })
+	hhmm := now.Format("15:04")
+	rows, err := q.Query(ctx, outletMenuSQL+` ORDER BY c.position NULLS LAST, lower(c.name), lower(i.name)`, businessID, storeID)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Item, error) { return scanOutletItem(r, hhmm) })
+	if err != nil {
+		return nil, err
+	}
+	if err := s.loadOptions(ctx, q, all); err != nil {
+		return nil, err
+	}
+	byID := map[string]*Item{}
+	for i := range all {
+		byID[all[i].ID] = &all[i]
+	}
+	for i := range all {
+		it := &all[i]
+		if it.Kind != "combo" || len(it.ComboParts) == 0 {
+			continue
+		}
+		for _, p := range it.ComboParts {
+			part, ok := byID[p.ItemID]
+			if !ok || !part.Outlet.Enabled {
+				it.Outlet.Available = false
+				continue
+			}
+			if part.Outlet.PortionsLeft != nil {
+				m, _ := qty.ToMilli(p.Quantity)
+				n := *part.Outlet.PortionsLeft * 1000 / max(m, 1)
+				if it.Outlet.PortionsLeft == nil || n < *it.Outlet.PortionsLeft {
+					it.Outlet.PortionsLeft = &n
+				}
+			}
+		}
+		if it.Outlet.PortionsLeft != nil && *it.Outlet.PortionsLeft <= 0 {
+			it.Outlet.Available = false
+		}
+	}
+	if ids == nil {
+		return all, nil
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	out := []Item{}
+	for _, it := range all {
+		if want[it.ID] {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 // OutletInput sets both fields: send the current priceOverride (from OutletStatus) to keep it.

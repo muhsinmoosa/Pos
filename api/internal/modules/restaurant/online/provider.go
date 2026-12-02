@@ -71,6 +71,26 @@ type MenuItem struct {
 	TaxRateBps  int
 	FoodType    string // veg | non_veg | egg (platforms show the marker)
 	InStock     bool
+	// PackagingCharge per portion (platforms add it to the bill).
+	PackagingCharge int64
+	// Variants (half/full, sizes): the dish is sold as one of them, at its price. Empty = sold at Price.
+	Variants []MenuOption
+	// AddonGroups are choices on the dish (extra cheese) priced on top.
+	AddonGroups []MenuOptionGroup
+}
+
+// MenuOption is a variant or an add-on.
+type MenuOption struct {
+	Ref   string
+	Name  string
+	Price int64
+}
+
+type MenuOptionGroup struct {
+	Ref      string
+	Name     string
+	Min, Max int
+	Options  []MenuOption
 }
 
 type Menu struct {

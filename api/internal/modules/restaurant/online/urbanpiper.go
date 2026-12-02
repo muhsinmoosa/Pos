@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -102,38 +103,105 @@ type upTaxStructure struct {
 	Value        float64 `json:"value"`
 }
 
+type upOptionGroup struct {
+	RefID         string   `json:"ref_id"`
+	Title         string   `json:"title"`
+	MinSelectable int      `json:"min_selectable"`
+	MaxSelectable int      `json:"max_selectable"`
+	Active        bool     `json:"active"`
+	ItemRefIDs    []string `json:"item_ref_ids"`
+}
+
+type upCatOption struct {
+	RefID          string   `json:"ref_id"`
+	Title          string   `json:"title"`
+	Available      bool     `json:"available"`
+	SoldAtStore    bool     `json:"sold_at_store"`
+	Price          float64  `json:"price"`
+	OptGroupRefIDs []string `json:"opt_grp_ref_ids"`
+}
+
+type upCharge struct {
+	Code             string         `json:"code"`
+	Title            string         `json:"title"`
+	Active           bool           `json:"active"`
+	Structure        upTaxStructure `json:"structure"`
+	FulfillmentModes []string       `json:"fulfillment_modes"`
+	ItemRefIDs       []string       `json:"item_ref_ids"`
+	ClearItems       bool           `json:"clear_items"`
+}
+
 type upCatalogue struct {
-	Categories   []upCategory `json:"categories"`
-	Items        []upItem     `json:"items"`
-	OptionGroups []any        `json:"option_groups"`
-	Options      []any        `json:"options"`
-	Taxes        []upTax      `json:"taxes"`
-	Charges      []any        `json:"charges"`
+	Categories   []upCategory    `json:"categories"`
+	Items        []upItem        `json:"items"`
+	OptionGroups []upOptionGroup `json:"option_groups"`
+	Options      []upCatOption   `json:"options"`
+	Taxes        []upTax         `json:"taxes"`
+	Charges      []upCharge      `json:"charges"`
 }
 
 // buildCatalogue makes UrbanPiper's catalogue. Platforms show prices before tax, so tax-inclusive prices are
-// converted, and each tax rate becomes CGST and SGST at half the rate (Indian GST).
+// converted, and each tax rate becomes CGST and SGST at half the rate (Indian GST, UrbanPiper's market).
+// Variants become a required one-of option group priced above the cheapest variant (the item's price); add-on
+// groups become option groups; packaging becomes a per-quantity charge. (Verify the option fields against the
+// UrbanPiper sandbox.)
 func buildCatalogue(m Menu) upCatalogue {
-	cat := upCatalogue{Categories: []upCategory{}, Items: []upItem{}, OptionGroups: []any{}, Options: []any{}, Taxes: []upTax{}, Charges: []any{}}
+	cat := upCatalogue{Categories: []upCategory{}, Items: []upItem{}, OptionGroups: []upOptionGroup{}, Options: []upCatOption{},
+		Taxes: []upTax{}, Charges: []upCharge{}}
 	seen := map[string]bool{}
 	byRate := map[int][]string{}
+	byPack := map[int64][]string{}
+	preTax := func(price int64, bps int) int64 {
+		if m.PricesIncludeTax && bps > 0 {
+			return int64(math.Round(float64(price) * 10000 / float64(10000+bps)))
+		}
+		return price
+	}
+	addGroup := func(it MenuItem, g MenuOptionGroup, base int64) {
+		cat.OptionGroups = append(cat.OptionGroups, upOptionGroup{RefID: g.Ref, Title: g.Name, MinSelectable: g.Min, MaxSelectable: g.Max,
+			Active: true, ItemRefIDs: []string{it.Ref}})
+		for _, o := range g.Options {
+			cat.Options = append(cat.Options, upCatOption{RefID: o.Ref, Title: o.Name, Available: it.InStock, SoldAtStore: true,
+				Price: rupees(preTax(o.Price-base, it.TaxRateBps)), OptGroupRefIDs: []string{g.Ref}})
+		}
+	}
 	for _, it := range m.Items {
 		if !seen[it.CategoryRef] {
 			seen[it.CategoryRef] = true
 			cat.Categories = append(cat.Categories, upCategory{RefID: it.CategoryRef, Name: it.Category, SortOrder: len(cat.Categories), Active: true})
 		}
 		price := it.Price
-		if m.PricesIncludeTax && it.TaxRateBps > 0 {
-			price = int64(math.Round(float64(price) * 10000 / float64(10000+it.TaxRateBps)))
+		if len(it.Variants) > 0 {
+			price = it.Variants[0].Price
+			for _, v := range it.Variants {
+				price = min(price, v.Price)
+			}
+			addGroup(it, MenuOptionGroup{Ref: it.Ref + ":variant", Name: "Choose one", Min: 1, Max: 1, Options: it.Variants}, price)
+		}
+		for _, g := range it.AddonGroups {
+			addGroup(it, g, 0)
 		}
 		cat.Items = append(cat.Items, upItem{
-			RefID: it.Ref, Title: it.Name, Available: it.InStock, SoldAtStore: true, Price: rupees(price), CurrentStock: -1,
-			CategoryRefIDs: []string{it.CategoryRef}, FulfillmentModes: []string{"delivery", "pickup"},
+			RefID: it.Ref, Title: it.Name, Available: it.InStock, SoldAtStore: true, Price: rupees(preTax(price, it.TaxRateBps)),
+			CurrentStock: -1, CategoryRefIDs: []string{it.CategoryRef}, FulfillmentModes: []string{"delivery", "pickup"},
 			FoodType: upFoodTypes[it.FoodType],
 		})
 		if it.TaxRateBps > 0 {
 			byRate[it.TaxRateBps] = append(byRate[it.TaxRateBps], it.Ref)
 		}
+		if it.PackagingCharge > 0 {
+			byPack[it.PackagingCharge] = append(byPack[it.PackagingCharge], it.Ref)
+		}
+	}
+	packs := make([]int64, 0, len(byPack))
+	for p := range byPack {
+		packs = append(packs, p)
+	}
+	slices.Sort(packs)
+	for _, p := range packs {
+		cat.Charges = append(cat.Charges, upCharge{Code: fmt.Sprintf("PACK_%d", p), Title: "Packaging", Active: true,
+			Structure:        upTaxStructure{Type: "fixed", ApplicableOn: "item.quantity", Value: rupees(p)},
+			FulfillmentModes: []string{"delivery", "pickup"}, ItemRefIDs: byPack[p], ClearItems: true})
 	}
 	rates := make([]int, 0, len(byRate))
 	for r := range byRate {

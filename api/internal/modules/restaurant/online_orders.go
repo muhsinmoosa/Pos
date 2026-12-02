@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
+	"github.com/muhsinmoosa/pos/api/internal/business"
 	"github.com/muhsinmoosa/pos/api/internal/modules/restaurant/online"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
 )
@@ -65,12 +66,35 @@ func (s *Service) OnlineMenu(ctx context.Context, storeID string) ([]online.Menu
 		cats[id] = name
 	}
 	rows.Close()
+	bid, err := s.biz.StoreBusiness(ctx, storeID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]online.MenuItem, 0, len(items))
 	for _, it := range items {
+		if !sellsOn(it.Outlet, "online") {
+			continue // not sold online (menus by channel)
+		}
 		m := online.MenuItem{Ref: it.ID, Name: it.Name, SKU: it.ShortCode, CategoryRef: "uncategorized", Category: "Other",
-			Price: it.Outlet.Price, TaxRateBps: it.TaxRateBps, FoodType: it.FoodType, InStock: it.Outlet.Available}
+			Price: it.Outlet.Price, TaxRateBps: it.TaxRateBps, FoodType: it.FoodType, InStock: it.Outlet.Available,
+			PackagingCharge: it.PackagingCharge}
 		if it.CategoryID != nil {
 			m.CategoryRef, m.Category = *it.CategoryID, cats[*it.CategoryID]
+		}
+		if it.TaxRateID != nil {
+			if r, ok, err := s.biz.TaxRate(ctx, s.pool, bid, *it.TaxRateID); err == nil && ok {
+				m.TaxRateBps = r.TotalBps(false)
+			}
+		}
+		for _, v := range it.Variants {
+			m.Variants = append(m.Variants, online.MenuOption{Ref: v.ID, Name: v.Name, Price: v.Price})
+		}
+		for _, g := range it.AddonGroups {
+			mg := online.MenuOptionGroup{Ref: g.ID, Name: g.Name, Min: g.MinSelect, Max: g.MaxSelect}
+			for _, a := range g.Addons {
+				mg.Options = append(mg.Options, online.MenuOption{Ref: a.ID, Name: a.Name, Price: a.Price})
+			}
+			m.AddonGroups = append(m.AddonGroups, mg)
 		}
 		out = append(out, m)
 	}
@@ -108,20 +132,22 @@ func (s *Service) IngestOrder(ctx context.Context, c online.Conn, e online.Order
 		}
 	}
 	type known struct {
-		station string
-		tax     int
+		station, taxCode string
+		tax              int
+		rateID           *string
+		rate             []byte
 	}
 	items := map[string]known{}
 	if len(refs) > 0 {
-		rows, err := s.pool.Query(ctx, `SELECT id, station, tax_rate_bps FROM restaurant_items WHERE business_id = $1 AND id = ANY($2::uuid[])`,
-			c.BusinessID, refs)
+		rows, err := s.pool.Query(ctx, `SELECT id, station, tax_rate_bps, tax_rate_id, tax_code FROM restaurant_items
+			WHERE business_id = $1 AND id = ANY($2::uuid[])`, c.BusinessID, refs)
 		if err != nil {
 			return "", false, err
 		}
 		for rows.Next() {
 			var id string
 			var k known
-			if err := rows.Scan(&id, &k.station, &k.tax); err != nil {
+			if err := rows.Scan(&id, &k.station, &k.tax, &k.rateID, &k.taxCode); err != nil {
 				rows.Close()
 				return "", false, err
 			}
@@ -130,6 +156,20 @@ func (s *Service) IngestOrder(ctx context.Context, c online.Conn, e online.Order
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return "", false, err
+		}
+		for id, k := range items {
+			if k.rateID == nil {
+				continue
+			}
+			r, ok, err := s.biz.TaxRate(ctx, s.pool, c.BusinessID, *k.rateID)
+			if err != nil {
+				return "", false, err
+			}
+			if ok {
+				k.rate, _ = json.Marshal(r)
+				k.tax = r.TotalBps(false)
+				items[id] = k
+			}
 		}
 	}
 	if !json.Valid(payload) {
@@ -184,10 +224,11 @@ func (s *Service) IngestOrder(ctx context.Context, c online.Conn, e online.Order
 				return online.Permanent(fmt.Sprintf("order: line %d has quantity %v", i, l.Quantity))
 			}
 			var itemID *string
-			station, tax := "kitchen", 0
+			station, tax, taxCode := "kitchen", 0, ""
+			var rate []byte
 			if k, ok := items[strings.ToLower(l.ItemRef)]; ok {
 				ref := strings.ToLower(l.ItemRef)
-				itemID, station, tax = &ref, k.station, k.tax
+				itemID, station, tax, taxCode, rate = &ref, k.station, k.tax, k.taxCode, k.rate
 			}
 			name := clip(l.Name, 200)
 			if name == "" {
@@ -200,12 +241,12 @@ func (s *Service) IngestOrder(ctx context.Context, c online.Conn, e online.Order
 				unit = (l.Total*1000 + milli/2) / milli
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO restaurant_order_lines (order_id, position, item_id, external_item_id, name, station,
-				quantity_milli, unit_price, tax_rate_bps, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-				id, i, itemID, clip(l.ItemRef, 100), name, station, milli, unit, tax, clip(l.Note, 500)); err != nil {
+				quantity_milli, unit_price, tax_rate_bps, note, tax_rate, tax_code) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				id, i, itemID, clip(l.ItemRef, 100), name, station, milli, unit, tax, clip(l.Note, 500), rate, taxCode); err != nil {
 				return err
 			}
 		}
-		return recalc(ctx, tx, id)
+		return s.recalc(ctx, tx, id)
 	})
 	return id, created, err
 }
@@ -287,7 +328,7 @@ func (s *Service) SetOnlineStatus(ctx context.Context, userID, storeID, orderID 
 func (s *Service) moveOnline(ctx context.Context, tx pgx.Tx, storeID, orderID, current, status, reason, userID string) error {
 	switch status {
 	case onlineAccepted:
-		if _, err := s.sendKOTs(ctx, tx, storeID, orderID, userID); err != nil {
+		if _, err := s.sendKOTs(ctx, tx, storeID, orderID, userID, 0, nil); err != nil {
 			return err
 		}
 	case onlineCompleted:
@@ -305,6 +346,19 @@ func (s *Service) moveOnline(ctx context.Context, tx pgx.Tx, storeID, orderID, c
 				VALUES ($1, 'online', $2, 'platform', $3)`, orderID, total, by); err != nil {
 				return err
 			}
+			// Platform money never passes the till, but the shift's report lists it by method. A webhook (no user) or
+			// staff without an open shift don't block completion.
+			if userID != "" {
+				err := s.biz.RecordPayment(ctx, tx, business.Payment{StoreID: storeID, UserID: userID, Kind: "sale", Method: "online",
+					Amount: total, RefModule: ID, RefID: orderID, Note: "platform"})
+				var conflict *apperr.Conflict
+				if err != nil && !(errors.As(err, &conflict) && conflict.Field == "shift") {
+					return err
+				}
+			}
+		}
+		if err := assignInvoice(ctx, tx, storeID, orderID); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE restaurant_orders SET status = 'paid', paid = $2, closed_at = now() WHERE id = $1`, orderID, total); err != nil {
 			return err
