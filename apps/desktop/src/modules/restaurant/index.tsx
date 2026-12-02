@@ -6,7 +6,10 @@ import { OnlineOrdersPage } from "./OnlineOrders";
 import { OnlineSettingsPage } from "./OnlineSettings";
 import { OrderScreenPage } from "./OrderScreen";
 import { OrdersPage } from "./Orders";
+import { PurchasingPage } from "./Purchasing";
 import { RestaurantReportsPage } from "./Reports";
+import { ReservationsPage } from "./Reservations";
+import { RestaurantSettingsPage } from "./Settings";
 import { StockPage } from "./Stock";
 
 /**
@@ -21,11 +24,14 @@ export const restaurantModule: AppModule = {
     { path: "restaurant/floor", element: <FloorPage />, nav: { label: "Floor", icon: "🍽️" }, roles: ["waiter", "biller"] },
     { path: "restaurant/orders", element: <OrdersPage />, nav: { label: "Orders", icon: "🧾" }, roles: ["waiter", "biller"] },
     { path: "restaurant/order/:oid", element: <OrderScreenPage />, roles: ["waiter", "biller"] },
+    { path: "restaurant/reservations", element: <ReservationsPage />, nav: { label: "Reservations", icon: "📅" }, roles: ["waiter", "biller"] },
     { path: "restaurant/kitchen", element: <KitchenPage />, nav: { label: "Kitchen display", icon: "👨‍🍳" }, roles: ["kitchen"] },
     { path: "restaurant/online", element: <OnlineOrdersPage />, nav: { label: "Online orders", icon: "🛵" }, roles: ["waiter", "biller"] },
     { path: "restaurant/menu", element: <MenuPage />, nav: { label: "Menu & recipes", icon: "📖" }, adminOnly: true },
     { path: "restaurant/stock", element: <StockPage />, nav: { label: "Stock", icon: "🥫" } },
+    { path: "restaurant/purchasing", element: <PurchasingPage />, nav: { label: "Purchasing", icon: "🚚" } },
     { path: "restaurant/reports", element: <RestaurantReportsPage />, nav: { label: "Reports", icon: "📊" } },
+    { path: "restaurant/settings", element: <RestaurantSettingsPage />, nav: { label: "Outlet settings", icon: "⚙️" } },
     { path: "restaurant/online-settings", element: <OnlineSettingsPage />, nav: { label: "Online settings", icon: "🔌" } },
   ],
   onboarding: {

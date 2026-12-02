@@ -1,4 +1,13 @@
-import { parseMoney, toMoneyInput, type MenuItem, type StockLine, type StockReason, type Table } from "@pos/api-client";
+import {
+  parseMoney,
+  toMoneyInput,
+  type MenuItem,
+  type StockCount,
+  type StockLine,
+  type StockReason,
+  type Table,
+  type WasteReason,
+} from "@pos/api-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Modal } from "../../components/Modal";
@@ -6,16 +15,23 @@ import { ErrorBanner } from "../../components/Notices";
 import { api } from "../../lib/api";
 import { dateTime, qty, roundQty } from "../../lib/format";
 import { FoodDot, NoOutlet, useOutlet } from "./common";
+import { posQty, WASTE_REASONS, wasteLabel } from "./menuForm";
 import { useCategories, useMenu } from "./OrderScreen";
 
-type Tab = "stock" | "dishes" | "tables";
+type Tab = "stock" | "production" | "wastage" | "count" | "dishes" | "tables";
 const TABS: { id: Tab; label: string }[] = [
   { id: "stock", label: "Ingredient stock" },
+  { id: "production", label: "Production" },
+  { id: "wastage", label: "Wastage" },
+  { id: "count", label: "Day-end count" },
   { id: "dishes", label: "Dish availability" },
   { id: "tables", label: "Tables" },
 ];
 
-/** Managers: ingredient stock, which dishes are on today (and outlet prices), and the outlet's tables. */
+/**
+ * Managers: ingredient stock, prep production, wastage, the day-end count, which dishes are on today (and outlet
+ * prices), and the outlet's tables.
+ */
 export function StockPage() {
   const { store } = useOutlet();
   const [tab, setTab] = useState<Tab>("stock");
@@ -34,6 +50,9 @@ export function StockPage() {
         ))}
       </div>
       {tab === "stock" && <IngredientStock />}
+      {tab === "production" && <ProductionTab />}
+      {tab === "wastage" && <WastageTab />}
+      {tab === "count" && <CountTab />}
       {tab === "dishes" && <DishAvailability />}
       {tab === "tables" && <Tables />}
     </div>
@@ -205,6 +224,8 @@ const MOVE_LABEL: Record<string, string> = {
   correction: "Correction",
   kot: "Used (KOT)",
   kot_cancelled: "Returned (cancelled KOT)",
+  production: "Made (production)",
+  production_use: "Used in production",
 };
 
 function MovementsDialog({ line, onClose }: { line: StockLine; onClose: () => void }) {
@@ -244,6 +265,453 @@ function MovementsDialog({ line, onClose }: { line: StockLine; onClose: () => vo
         </tbody>
       </table>
     </Modal>
+  );
+}
+
+// ---------- Production (prep items) ----------
+
+/** Stock lines, shared by the production, wastage and count tabs. */
+function useStock(sid: string) {
+  return useQuery({ queryKey: ["restaurant", "stock", sid, false], queryFn: () => api.restaurant.stock(sid) });
+}
+
+function ProductionTab() {
+  const { sid, today, tz, m } = useOutlet();
+  const qc = useQueryClient();
+  const stock = useStock(sid);
+  const done = useQuery({ queryKey: ["restaurant", "production", sid, today], queryFn: () => api.restaurant.productions(sid, today) });
+  const preps = (stock.data ?? []).filter((l) => l.ingredient.prep);
+  const [id, setId] = useState("");
+  const [text, setText] = useState("");
+  const [note, setNote] = useState("");
+  const line = preps.find((l) => l.ingredient.id === id);
+  const n = posQty(text);
+  const onHand = useMemo(() => new Map((stock.data ?? []).map((l) => [l.ingredient.id, l])), [stock.data]);
+  const make = useMutation({
+    mutationFn: () => api.restaurant.produce(sid, { ingredientId: id, quantity: n, note: note.trim() || undefined }),
+    onSuccess: () => {
+      setText("");
+      setNote("");
+      void qc.invalidateQueries({ queryKey: ["restaurant", "production", sid] });
+      void qc.invalidateQueries({ queryKey: ["restaurant", "stock", sid] });
+      void qc.invalidateQueries({ queryKey: ["restaurant", "menu", sid] });
+    },
+  });
+  const g = line?.ingredient;
+  const batches = g && Number.isFinite(n) && g.yield > 0 ? n / g.yield : 0;
+  return (
+    <section className="grid2 top">
+      <div className="panel">
+        <h2>Make a prep item</h2>
+        <ErrorBanner error={stock.error ?? make.error} />
+        {stock.data && preps.length === 0 && <p className="muted">No prep items. An owner marks an ingredient as a prep item (with its batch recipe) under Menu & recipes.</p>}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (g && Number.isFinite(n)) make.mutate();
+          }}
+        >
+          <label className="field">
+            <span>Prep item</span>
+            <select value={id} onChange={(e) => setId(e.target.value)}>
+              <option value="">— choose —</option>
+              {preps.map((l) => (
+                <option key={l.ingredient.id} value={l.ingredient.id}>
+                  {l.ingredient.name} ({qty(l.quantity, l.ingredient.unit)} on hand)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Quantity made{g ? ` (${g.unit}; one batch = ${qty(g.yield, g.unit)})` : ""}</span>
+            <input className={text && !Number.isFinite(n) ? "invalid" : ""} inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Note (optional)</span>
+            <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+          </label>
+          {g && batches > 0 && (
+            <table className="table compact">
+              <thead>
+                <tr>
+                  <th>Uses</th>
+                  <th className="num">Quantity</th>
+                  <th className="num">On hand</th>
+                </tr>
+              </thead>
+              <tbody>
+                {g.prepRecipe.map((r) => {
+                  const need = roundQty(r.quantity * batches);
+                  const have = onHand.get(r.ingredientId)?.quantity ?? 0;
+                  return (
+                    <tr key={r.ingredientId}>
+                      <td>{r.name}</td>
+                      <td className="num">{qty(need, r.unit)}</td>
+                      <td className={`num ${have < need ? "warn-text" : ""}`}>{qty(have, r.unit)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          <button className="primary" disabled={!g || !Number.isFinite(n) || make.isPending}>
+            Make
+          </button>
+        </form>
+      </div>
+      <div className="panel">
+        <h2>Made today</h2>
+        <ErrorBanner error={done.error} />
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Item</th>
+              <th className="num">Made</th>
+              <th className="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {done.data?.map((p) => (
+              <tr key={p.id}>
+                <td>{dateTime(p.createdAt, tz)}</td>
+                <td>
+                  {p.name}
+                  {p.note && <div className="muted small">{p.note}</div>}
+                </td>
+                <td className="num">{qty(p.quantity, p.unit)}</td>
+                <td className="num">{m(p.cost)}</td>
+              </tr>
+            ))}
+            {done.data?.length === 0 && (
+              <tr>
+                <td colSpan={4} className="muted">
+                  Nothing made yet today.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// ---------- Wastage ----------
+
+
+function WastageTab() {
+  const { sid, today, tz, m } = useOutlet();
+  const qc = useQueryClient();
+  const stock = useStock(sid);
+  const menu = useMenu(sid);
+  const report = useQuery({ queryKey: ["restaurant", "wastage", sid, today, today], queryFn: () => api.restaurant.wastageReport(sid, { from: today, to: today }) });
+  const [what, setWhat] = useState<"ingredient" | "dish">("ingredient");
+  const [id, setId] = useState("");
+  const [text, setText] = useState("");
+  const [reason, setReason] = useState<WasteReason>("spoiled");
+  const [note, setNote] = useState("");
+  const n = posQty(text);
+  const unit = what === "ingredient" ? stock.data?.find((l) => l.ingredient.id === id)?.ingredient.unit : undefined;
+  const valid = id && Number.isFinite(n);
+  const save = useMutation({
+    mutationFn: () =>
+      api.restaurant.waste(sid, { ...(what === "ingredient" ? { ingredientId: id } : { itemId: id }), quantity: n, reason, note: note.trim() || undefined }),
+    onSuccess: () => {
+      setText("");
+      setNote("");
+      void qc.invalidateQueries({ queryKey: ["restaurant", "wastage", sid] });
+      void qc.invalidateQueries({ queryKey: ["restaurant", "stock", sid] });
+      void qc.invalidateQueries({ queryKey: ["restaurant", "menu", sid] });
+    },
+  });
+  return (
+    <section className="grid2 top">
+      <div className="panel">
+        <h2>Record wastage</h2>
+        <p className="muted small">An ingredient leaves stock; a dish writes off its recipe. Recorded at cost.</p>
+        <div className="seg" style={{ marginBottom: 8 }}>
+          <button className={what === "ingredient" ? "active" : ""} onClick={() => (setWhat("ingredient"), setId(""))}>
+            Ingredient
+          </button>
+          <button className={what === "dish" ? "active" : ""} onClick={() => (setWhat("dish"), setId(""))}>
+            Dish
+          </button>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (valid) save.mutate();
+          }}
+        >
+          <label className="field">
+            <span>{what === "ingredient" ? "Ingredient" : "Dish"}</span>
+            <select value={id} onChange={(e) => setId(e.target.value)}>
+              <option value="">— choose —</option>
+              {what === "ingredient"
+                ? stock.data?.map((l) => (
+                    <option key={l.ingredient.id} value={l.ingredient.id}>
+                      {l.ingredient.name}
+                    </option>
+                  ))
+                : menu.data?.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.name}
+                    </option>
+                  ))}
+            </select>
+          </label>
+          <div className="grid2">
+            <label className="field">
+              <span>Quantity{unit ? ` (${unit})` : what === "dish" ? " (portions)" : ""}</span>
+              <input className={text && !Number.isFinite(n) ? "invalid" : ""} inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Reason</span>
+              <select value={reason} onChange={(e) => setReason(e.target.value as WasteReason)}>
+                {WASTE_REASONS.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="field">
+            <span>Note (optional)</span>
+            <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+          </label>
+          <button className="primary" disabled={!valid || save.isPending}>
+            Record
+          </button>
+        </form>
+        <ErrorBanner error={stock.error ?? menu.error ?? save.error} />
+      </div>
+      <div className="panel">
+        <div className="section-head">
+          <h2>Today</h2>
+          <div className="spacer" />
+          {report.data && <strong>{m(report.data.cost)}</strong>}
+        </div>
+        <ErrorBanner error={report.error} />
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>What</th>
+              <th>Reason</th>
+              <th className="num">Qty</th>
+              <th className="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.data?.entries.map((w) => (
+              <tr key={w.id}>
+                <td>{dateTime(w.createdAt, tz)}</td>
+                <td>
+                  {w.name}
+                  {w.itemId && <span className="badge small">dish</span>}
+                  {w.note && <div className="muted small">{w.note}</div>}
+                </td>
+                <td>{wasteLabel(w.reason)}</td>
+                <td className="num">{qty(w.quantity)}</td>
+                <td className="num">{m(w.cost)}</td>
+              </tr>
+            ))}
+            {report.data?.entries.length === 0 && (
+              <tr>
+                <td colSpan={5} className="muted">
+                  No wastage recorded today.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// ---------- Day-end count ----------
+
+function CountTab() {
+  const { sid, tz, m } = useOutlet();
+  const qc = useQueryClient();
+  const stock = useStock(sid);
+  const counts = useQuery({ queryKey: ["restaurant", "stock-counts", sid], queryFn: () => api.restaurant.stockCounts(sid) });
+  const [counted, setCounted] = useState<Record<string, string>>({});
+  const [note, setNote] = useState("");
+  const [q, setQ] = useState("");
+  const [result, setResult] = useState<StockCount | null>(null);
+  const [view, setView] = useState<string | null>(null);
+  // Only filled rows go: what wasn't counted keeps its stock.
+  const lines = Object.entries(counted)
+    .filter(([, t]) => t.trim() !== "")
+    .map(([ingredientId, t]) => ({ ingredientId, counted: roundQty(Number(t)) }));
+  const ok = lines.every((l) => Number.isFinite(l.counted) && l.counted >= 0);
+  const save = useMutation({
+    mutationFn: () => api.restaurant.countStock(sid, { note: note.trim() || undefined, lines }),
+    onSuccess: (c) => {
+      setResult(c);
+      setCounted({});
+      setNote("");
+      void qc.invalidateQueries({ queryKey: ["restaurant", "stock", sid] });
+      void qc.invalidateQueries({ queryKey: ["restaurant", "stock-counts", sid] });
+      void qc.invalidateQueries({ queryKey: ["restaurant", "menu", sid] });
+    },
+  });
+  const s = q.trim().toLowerCase();
+  const list = (stock.data ?? []).filter((l) => !s || l.ingredient.name.toLowerCase().includes(s));
+  return (
+    <section>
+      <div className="filters">
+        <input className="search" placeholder="Search ingredients" value={q} onChange={(e) => setQ(e.target.value)} />
+        <span className="muted small">Fill in what you counted; empty rows keep their stock. Stock becomes the count and the difference is kept.</span>
+        <div className="spacer" />
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" maxLength={300} aria-label="Count note" />
+        <button className="primary" disabled={!lines.length || !ok || save.isPending} onClick={() => confirm(`Save the count of ${lines.length} ingredient${lines.length === 1 ? "" : "s"}?`) && save.mutate()}>
+          Save count ({lines.length})
+        </button>
+      </div>
+      <ErrorBanner error={stock.error ?? save.error} />
+      {result && <CountLines count={result} title="Count saved" onClose={() => setResult(null)} />}
+      <table className="table" data-testid="count-table">
+        <thead>
+          <tr>
+            <th>Ingredient</th>
+            <th className="num">Expected</th>
+            <th className="num">Counted</th>
+            <th className="num">Difference</th>
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((l) => {
+            const t = counted[l.ingredient.id] ?? "";
+            const c = roundQty(Number(t));
+            const filled = t.trim() !== "";
+            const bad = filled && !(Number.isFinite(c) && c >= 0);
+            const diff = filled && !bad ? roundQty(c - l.quantity) : null;
+            return (
+              <tr key={l.ingredient.id}>
+                <td className="strong">{l.ingredient.name}</td>
+                <td className="num">{qty(l.quantity, l.ingredient.unit)}</td>
+                <td className="num">
+                  <input
+                    className={`qty-input${bad ? " invalid" : ""}`}
+                    inputMode="decimal"
+                    value={t}
+                    onChange={(e) => setCounted((cur) => ({ ...cur, [l.ingredient.id]: e.target.value }))}
+                    aria-label={`${l.ingredient.name} counted`}
+                  />{" "}
+                  <span className="muted small">{l.ingredient.unit}</span>
+                </td>
+                <td className={`num ${diff == null ? "" : diff < 0 ? "error-text" : diff > 0 ? "ok-text" : ""}`}>
+                  {diff == null ? "" : `${diff > 0 ? "+" : ""}${qty(diff, l.ingredient.unit)}`}
+                  {diff != null && diff !== 0 && <span className="muted small"> {m(Math.round(diff * l.ingredient.cost))}</span>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <section className="panel" style={{ marginTop: 16 }}>
+        <h2>Past counts</h2>
+        <ErrorBanner error={counts.error} />
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Note</th>
+              <th className="num">Lines</th>
+              <th className="num">Variance cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {counts.data?.map((c) => (
+              <tr key={c.id} className="clickable" onClick={() => setView(c.id)}>
+                <td>{dateTime(c.createdAt, tz)}</td>
+                <td className="muted">{c.note}</td>
+                <td className="num">{c.lines?.length || ""}</td>
+                <td className={`num strong ${c.varianceCost < 0 ? "error-text" : ""}`}>{m(c.varianceCost)}</td>
+              </tr>
+            ))}
+            {counts.data?.length === 0 && (
+              <tr>
+                <td colSpan={4} className="muted">
+                  No counts yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+      {view && <CountDialog id={view} onClose={() => setView(null)} />}
+    </section>
+  );
+}
+
+function CountDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  const { sid, tz } = useOutlet();
+  const c = useQuery({ queryKey: ["restaurant", "stock-count", sid, id], queryFn: () => api.restaurant.stockCount(sid, id) });
+  return (
+    <Modal title={c.data ? `Count of ${dateTime(c.data.createdAt, tz)}` : "Count"} onClose={onClose} wide>
+      <ErrorBanner error={c.error} />
+      {c.data && <CountLines count={c.data} />}
+    </Modal>
+  );
+}
+
+/** A count's lines: expected, counted, variance and its cost, with the total. */
+function CountLines({ count, title, onClose }: { count: StockCount; title?: string; onClose?: () => void }) {
+  const { m } = useOutlet();
+  return (
+    <div className={title ? "panel" : ""} style={title ? { marginBottom: 12 } : undefined}>
+      {title && (
+        <div className="section-head">
+          <h2>{title}</h2>
+          <div className="spacer" />
+          {onClose && (
+            <button className="icon-btn" onClick={onClose} aria-label="Close">
+              ×
+            </button>
+          )}
+        </div>
+      )}
+      {count.note && <p className="muted">{count.note}</p>}
+      <table className="table compact">
+        <thead>
+          <tr>
+            <th>Ingredient</th>
+            <th className="num">Expected</th>
+            <th className="num">Counted</th>
+            <th className="num">Variance</th>
+            <th className="num">Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          {count.lines.map((l) => (
+            <tr key={l.ingredientId}>
+              <td>{l.name}</td>
+              <td className="num">{qty(l.expected, l.unit)}</td>
+              <td className="num">{qty(l.counted, l.unit)}</td>
+              <td className={`num ${l.variance < 0 ? "error-text" : l.variance > 0 ? "ok-text" : ""}`}>
+                {l.variance > 0 ? "+" : ""}
+                {qty(l.variance, l.unit)}
+              </td>
+              <td className="num">{m(l.varianceCost)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colSpan={4} className="strong">
+              Total variance
+            </td>
+            <td className={`num strong ${count.varianceCost < 0 ? "error-text" : ""}`}>{m(count.varianceCost)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
   );
 }
 

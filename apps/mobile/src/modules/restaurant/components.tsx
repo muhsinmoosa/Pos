@@ -3,9 +3,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { FloorTable, FoodType, MenuItem, PaymentMethod, RestaurantOrder, SplitInput } from "@pos/api-client";
+import type { FloorTable, FoodType, GrowthSettings, MenuItem, PaymentMethod, RestaurantOrder, SplitInput } from "@pos/api-client";
 import { formatMoney, formatQty, parseMoney, toMoneyInput } from "../../format";
 import { Button, Chips, Field, H2, Muted, Row, s } from "../../ui";
+import { TakePayment } from "../../TakePayment";
 import { colors, radius, space } from "../../theme";
 import { foodColor, methodLabel, orderTitle } from "./util";
 import { discard, flushRestaurantOutbox, retryFailed, useRestaurantOutbox } from "./outbox";
@@ -366,6 +367,10 @@ export interface PaymentChoice {
   amount: number;
   tip?: number;
   reference?: string;
+  /** method "voucher". */
+  voucherCode?: string;
+  /** Card / UPI taken with TakePayment (terminal or UPI QR). */
+  intentId?: string;
 }
 
 /** Quick cash amounts: exact, then the next round notes. */
@@ -383,13 +388,16 @@ function quickCash(due: number, currency: string): number[] {
 /**
  * Payments on a billed order, one at a time (split: card + cash…). Each one goes to the server straight away; the
  * order closes once paid in full. Only cash may be more than the balance (the server gives the change). "On account"
- * (the linked customer's credit) only when a customer is linked. A tip goes on top of the amount.
+ * (the linked customer's credit) and "Points" (loyalty on) only when a customer is linked; "Voucher" takes a code.
+ * With a UPI ID or a card terminal in the growth payment settings, "UPI QR" / "Card terminal" take the money through
+ * TakePayment and the payment carries the intent. A tip goes on top of the amount (not with QR / terminal).
  */
 export function PaySheet({
   order,
   visible,
   currency,
   busy,
+  growth,
   onPay,
   onClose,
 }: {
@@ -397,6 +405,8 @@ export function PaySheet({
   visible: boolean;
   currency: string;
   busy: boolean;
+  /** Loyalty and payment settings; null while loading or when they can't be read. */
+  growth: GrowthSettings | null;
   onPay: (p: PaymentChoice) => void;
   onClose: () => void;
 }) {
@@ -406,21 +416,32 @@ export function PaySheet({
   const [amountText, setAmountText] = useState("");
   const [reference, setReference] = useState("");
   const [tipText, setTipText] = useState("");
-  const methods: PaymentMethod[] = order.customerId ? [...METHODS, "account"] : METHODS;
+  const [voucherCode, setVoucherCode] = useState("");
+  const [taking, setTaking] = useState<"upi" | "card" | null>(null);
+  const loyalty = growth?.loyalty.enabled ? growth.loyalty : null;
+  const methods: PaymentMethod[] = [
+    ...METHODS,
+    ...(order.customerId ? (["account"] as const) : []),
+    ...(order.customerId && loyalty ? (["points"] as const) : []),
+    "voucher",
+  ];
+  const qr = method === "upi" && !!growth?.payments.upiVpa;
+  const terminal = method === "card" && !!growth?.payments.terminal;
   useEffect(() => {
     if (visible) {
       setAmountText(toMoneyInput(balance, currency));
       setReference("");
       setTipText("");
+      setVoucherCode("");
     }
   }, [visible, balance, currency]);
   useEffect(() => {
-    if (!order.customerId && method === "account") setMethod("cash");
-  }, [order.customerId, method]);
+    if (!methods.includes(method)) setMethod("cash");
+  }, [methods, method]);
   const amount = parseMoney(amountText, currency);
   const tip = tipText.trim() ? parseMoney(tipText, currency) : 0;
   const tipValid = Number.isFinite(tip) && tip >= 0;
-  const valid = Number.isFinite(amount) && amount > 0;
+  const valid = Number.isFinite(amount) && amount > 0 && (method !== "voucher" || !!voucherCode.trim());
   const tooMuch = valid && method !== "cash" && amount > balance;
   const change = valid && method === "cash" ? Math.max(0, amount - balance) : 0;
   return (
@@ -446,8 +467,25 @@ export function PaySheet({
                 <Text style={s.body}>{m(p.amount)}</Text>
               </Row>
             ))}
-            <Chips options={methods} value={method} onChange={setMethod} labels={{ upi: "UPI", account: methodLabel.account }} />
+            <Chips options={methods} value={method} onChange={setMethod} labels={{ upi: "UPI", account: methodLabel.account, points: "Points", voucher: "Voucher" }} />
             {method === "account" ? <Muted>Charged to {order.customer.name || "the customer"}'s account.</Muted> : null}
+            {method === "points" && loyalty ? (
+              <Muted>
+                From {order.customer.name || "the customer"}'s points: 1 point = {m(loyalty.pointValue)}
+                {loyalty.minRedeem ? `, at least ${loyalty.minRedeem} points` : ""}.
+              </Muted>
+            ) : null}
+            {method === "voucher" ? (
+              <TextInput
+                value={voucherCode}
+                onChangeText={setVoucherCode}
+                placeholder="Voucher or store credit code"
+                placeholderTextColor={colors.muted}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                style={s.input}
+              />
+            ) : null}
             <Text style={s.label}>{method === "cash" ? "Cash tendered" : "Amount"}</Text>
             <TextInput
               value={amountText}
@@ -457,7 +495,7 @@ export function PaySheet({
               style={[s.input, { fontSize: 28, minHeight: 64, textAlign: "center" }]}
             />
             {tooMuch ? <Text style={{ color: colors.danger }}>Only cash can be more than the balance.</Text> : null}
-            {method === "cash" && balance > 0 ? (
+            {method === "points" || method === "voucher" ? null : method === "cash" && balance > 0 ? (
               <View style={s.chips}>
                 {quickCash(balance, currency).map((v) => (
                   <Button key={v} title={m(v)} variant="secondary" onPress={() => setAmountText(toMoneyInput(v, currency))} />
@@ -487,17 +525,46 @@ export function PaySheet({
                 <Text style={{ fontSize: 32, fontWeight: "800", color: colors.success }}>{m(change)}</Text>
               </View>
             ) : null}
+            {qr || terminal ? (
+              <Button
+                big
+                title={`${qr ? "UPI QR" : "Card terminal"} ${valid ? m(amount) : ""}`}
+                disabled={!valid || tooMuch || balance <= 0 || busy}
+                onPress={() => setTaking(qr ? "upi" : "card")}
+              />
+            ) : null}
             <Button
-              big
+              big={!(qr || terminal)}
+              variant={qr || terminal ? "secondary" : "primary"}
               loading={busy}
               disabled={!valid || tooMuch || balance <= 0 || !tipValid}
               title={valid && amount < balance ? `Take ${methodLabel[method]} ${m(amount)} (split)` : `Take ${methodLabel[method]} ${valid ? m(amount) : ""}`}
               onPress={() =>
-                onPay({ method, amount, ...(tip > 0 ? { tip } : {}), ...(reference.trim() && method !== "cash" ? { reference: reference.trim() } : {}) })
+                onPay({
+                  method,
+                  amount,
+                  ...(tip > 0 ? { tip } : {}),
+                  ...(method === "voucher" ? { voucherCode: voucherCode.trim() } : {}),
+                  ...(reference.trim() && method !== "cash" && method !== "voucher" && method !== "points" ? { reference: reference.trim() } : {}),
+                })
               }
             />
           </ScrollView>
         </KeyboardAvoidingView>
+        {/* Inside this modal so it shows above it. */}
+        <TakePayment
+          visible={!!taking}
+          method={taking ?? "upi"}
+          amount={valid ? amount : 0}
+          refModule="restaurant"
+          refId={order.id}
+          refNo={order.invoiceNo}
+          onPaid={(i) => {
+            setTaking(null);
+            onPay({ method: i.method, amount: i.amount, intentId: i.id });
+          }}
+          onClose={() => setTaking(null)}
+        />
       </SafeAreaView>
     </Modal>
   );

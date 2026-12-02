@@ -1,7 +1,9 @@
 // One restaurant order: the menu to add dishes (tap = 1; dishes with variants / add-ons, and long-press, open a sheet
 // for options, quantity, note, course and seat) and the order itself with "To send" / guest (QR) lines / "Sent" (per
 // KOT), send to kitchen (all or by course), bill, pay, void, move table, customer, split / merge, cancel. Voids of sent
-// lines, discounts, cancel and reopen go through manager approval (useApproval). Adding lines and sending KOTs work
+// lines, discounts, cancel and reopen go through manager approval (useApproval). Payments include points, vouchers and
+// UPI QR / card terminal (TakePayment); once paid: points earned and "Send bill"; the bill shows the e-invoice
+// (IRN, ack, signed QR) when there is one. Adding lines and sending KOTs work
 // offline: they queue in ./outbox.ts and replay when back online. Used as a full screen on phones
 // (app/restaurant-order/[id].tsx) and as the right pane of Tables / Orders on tablets.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,9 +14,11 @@ import * as Crypto from "expo-crypto";
 import {
   ApiError,
   type FloorTable,
+  type GrowthSettings,
   type MenuItem,
   type OrderLine,
   type OrderLineInput,
+  type RestaurantInvoice,
   type RestaurantOrder,
   type SplitInput,
 } from "@pos/api-client";
@@ -22,10 +26,11 @@ import { api } from "../../api";
 import { useStore } from "../../session";
 import { hasRole } from "../../roles";
 import { errorMessage, isTransient, showError } from "../../errors";
-import { formatMoney, formatPercentBps, formatQty } from "../../format";
+import { formatDateTime, formatMoney, formatPercentBps, formatQty } from "../../format";
 import { Prompt } from "../../Prompt";
 import { isApprovalCancelled, useApproval } from "../../approval";
 import { CustomerPicker } from "../../CustomerPicker";
+import { QrView } from "../../QrView";
 import { Badge, Button, Center, H2, Loading, Muted, Row, s } from "../../ui";
 import { colors, radius, space } from "../../theme";
 import {
@@ -246,6 +251,32 @@ export function OrderView({
     [orderId, load, setOrder],
   );
 
+  // Loyalty and payment settings for the pay sheet (staff can read them; without them points / QR are not offered).
+  useEffect(() => {
+    let live = true;
+    api.growthSettings(store.businessId).then(
+      (g) => live && setGrowth(g),
+      () => live && setGrowth(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [store.businessId]);
+
+  // The printed bill's e-invoice (IRN, ack, signed QR), once there is an invoice number.
+  const invoiceKey = order && order.invoiceNo ? `${order.id}:${order.status}:${order.paid}` : "";
+  useEffect(() => {
+    if (!invoiceKey) return setInvoice(null);
+    let live = true;
+    api.restaurant.invoice(sid, orderId).then(
+      (i) => live && setInvoice(i),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [invoiceKey, sid, orderId]);
+
   // UI state
   const [q, setQ] = useState("");
   const [category, setCategory] = useState<string>("all");
@@ -258,7 +289,9 @@ export function OrderView({
   const [picking, setPicking] = useState(false);
   const [splitting, setSplitting] = useState(false);
   const [merging, setMerging] = useState<RestaurantOrder[] | null>(null);
-  const [prompt, setPrompt] = useState<null | { kind: "discount" | "cancel" | "void"; line?: OrderLine }>(null);
+  const [prompt, setPrompt] = useState<null | { kind: "discount" | "cancel" | "void" | "phone"; line?: OrderLine }>(null);
+  const [growth, setGrowth] = useState<GrowthSettings | null>(null);
+  const [invoice, setInvoice] = useState<RestaurantInvoice | null>(null);
   const payId = useRef(Crypto.randomUUID());
 
   const add = (item: MenuItem, c: LineChoice) => {
@@ -304,6 +337,8 @@ export function OrderView({
     } catch (e) {
       if (isApprovalCancelled(e)) return;
       if (e instanceof ApiError && e.status === 409 && e.body.field === "shift") Alert.alert("Open a shift first", e.body.message || undefined);
+      // Short of points, unknown / used-up voucher: the server's own words.
+      else if (e instanceof ApiError && (e.body.field === "points" || e.body.field === "voucherCode") && e.body.message) Alert.alert(errTitle, e.body.message);
       else showError(e, errTitle);
       load();
     } finally {
@@ -371,7 +406,30 @@ export function OrderView({
     );
     if (o && o.status === "paid") {
       setPaying(false);
-      Alert.alert("Paid", o.change ? `Give change: ${m(o.change)}` : `${orderTitle(o)} is closed.`, [{ text: "OK", onPress: () => onClosed?.() }]);
+      // Stay on the order: points earned and "Send bill" are shown; Done closes it.
+      Alert.alert("Paid", o.change ? `Give change: ${m(o.change)}` : `${orderTitle(o)} is closed.`);
+    }
+  };
+
+  /** "Send bill" by message: to the linked customer, or to a phone typed for a walk-in. */
+  const sendBill = async (phone?: string) => {
+    if (!order) return;
+    setBusy("receipt");
+    try {
+      const rec = await api.sendReceipt(sid, {
+        ...(order.customerId ? { customerId: order.customerId } : { phone }),
+        refModule: "restaurant",
+        refId: order.id,
+        refNo: order.invoiceNo,
+        total: order.total,
+        requested: true,
+      });
+      if (rec.status === "sent") Alert.alert("Bill sent", `Sent to ${rec.recipient}.`);
+      else Alert.alert(rec.status === "skipped" ? "Not sent" : "Could not send the bill", rec.error || undefined);
+    } catch (e) {
+      showError(e, "Could not send the bill");
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -445,6 +503,9 @@ export function OrderView({
         return;
       }
       doBill(bps);
+    } else if (p.kind === "phone") {
+      const phone = text.trim();
+      if (phone) sendBill(phone);
     } else if (p.kind === "cancel") {
       const reason = text.trim();
       if (!reason) return Alert.alert("Cancel order", "A reason is required.");
@@ -776,6 +837,25 @@ export function OrderView({
 
       <View style={st.totals}>
         {order.invoiceNo ? <Muted>Invoice {order.invoiceNo}</Muted> : null}
+        {invoice?.eInvoice ? (
+          <View style={{ gap: 2, alignItems: "flex-start" }}>
+            {invoice.eInvoice.status === "failed" ? (
+              <Text style={{ color: colors.danger }}>E-invoice failed{invoice.eInvoice.error ? `: ${invoice.eInvoice.error}` : ""}</Text>
+            ) : (
+              <>
+                {invoice.eInvoice.irn ? <Muted>IRN {invoice.eInvoice.irn}</Muted> : null}
+                {invoice.eInvoice.ackNo ? (
+                  <Muted>
+                    Ack {invoice.eInvoice.ackNo}
+                    {invoice.eInvoice.ackDate ? ` · ${formatDateTime(invoice.eInvoice.ackDate)}` : ""}
+                  </Muted>
+                ) : null}
+                {invoice.eInvoice.status === "cancelled" ? <Badge text="E-invoice cancelled" tone="danger" /> : null}
+                {invoice.eInvoice.signedQr ? <QrView text={invoice.eInvoice.signedQr} size={180} /> : null}
+              </>
+            )}
+          </View>
+        ) : null}
         {row("Subtotal", m(order.subtotal))}
         {order.discount ? row(`Discount (${formatPercentBps(order.discountBps)})`, `−${m(order.discount)}`) : null}
         {order.charges.map((c) => (
@@ -875,11 +955,28 @@ export function OrderView({
           </>
         ) : null}
       </View>
+    ) : order.status === "paid" ? (
+      <View style={{ gap: space.sm }}>
+        {order.pointsEarned > 0 ? (
+          <Text style={[s.body, { color: colors.success, fontWeight: "700" }]}>
+            {order.customer.name || "The customer"} earned {order.pointsEarned} point{order.pointsEarned === 1 ? "" : "s"}
+          </Text>
+        ) : null}
+        <Button
+          title="Send bill"
+          variant="secondary"
+          loading={busy === "receipt"}
+          onPress={() => (order.customerId ? sendBill() : setPrompt({ kind: "phone" }))}
+        />
+        {onClosed ? <Button big title="Done" onPress={onClosed} /> : null}
+      </View>
     ) : null;
 
   const promptProps =
     prompt?.kind === "discount"
       ? { title: "Bill", message: "Discount % (leave 0 for none)", initial: "0", keyboardType: "decimal-pad" as const }
+      : prompt?.kind === "phone"
+        ? { title: "Send bill", message: "Customer's phone number", initial: order.customer.phone, keyboardType: "default" as const }
       : prompt?.kind === "cancel"
         ? { title: "Cancel order", message: "Reason (kitchen tickets not started give their ingredients back)", initial: "", keyboardType: "default" as const }
         : { title: `Void ${prompt?.line?.name ?? ""}`, message: "Reason (ingredients stay used)", initial: "", keyboardType: "default" as const };
@@ -898,7 +995,7 @@ export function OrderView({
           setSheetItem(null);
         }}
       />
-      <PaySheet order={order} visible={paying} currency={currency} busy={busy === "pay"} onPay={pay} onClose={() => setPaying(false)} />
+      <PaySheet order={order} visible={paying} currency={currency} busy={busy === "pay"} growth={growth} onPay={pay} onClose={() => setPaying(false)} />
       <TablePicker
         visible={!!moving}
         tables={moving ?? []}

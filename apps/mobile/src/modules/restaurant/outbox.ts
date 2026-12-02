@@ -182,6 +182,7 @@ export function localOrder(storeId: string, orderId: string): RestaurantOrder | 
     paid: 0,
     change: 0,
     tips: 0,
+    pointsEarned: 0,
     balance: 0,
     invoiceNo: "",
     sellerRegion: "",
