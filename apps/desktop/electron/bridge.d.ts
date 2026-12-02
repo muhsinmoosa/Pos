@@ -32,6 +32,10 @@ export interface PrinterInfo {
   isDefault: boolean;
 }
 
+/** An ESC/POS printer the main process writes raw bytes to. */
+export type RawPrinter = { kind: "network"; host: string; port: number } | { kind: "system"; name: string };
+
+
 export interface PosBridge {
   platform: string;
   appVersion: string;
@@ -45,4 +49,17 @@ export interface PosBridge {
   signOut(opts?: { endSession?: boolean }): Promise<void>;
   printReceipt(html: string, opts?: PrintOptions): Promise<{ ok: boolean; error?: string }>;
   listPrinters(): Promise<PrinterInfo[]>;
+  /** ESC/POS bytes to a network (TCP 9100) or system (CUPS raw) printer. */
+  printRaw(target: RawPrinter, bytes: number[]): Promise<{ ok: boolean; error?: string }>;
+  /** Opens the customer display window (on a second screen when there is one). */
+  openCustomerDisplay(): Promise<void>;
+  closeCustomerDisplay(): Promise<void>;
+  /** Sends the cart to the customer display. */
+  updateCustomerDisplay(state: unknown): Promise<void>;
+  /** In the display window: called with each state; returns an unsubscribe function. */
+  onCustomerDisplay(cb: (state: unknown) => void): () => void;
+  /** Serial port names for the scale setting (Web Serial reads the port). */
+  listSerialPorts(): Promise<{ portId: string; name: string }[]>;
+  /** The serial port the app hands to the page when it asks for one. */
+  setSerialPort(portId: string): Promise<void>;
 }

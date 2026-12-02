@@ -14,6 +14,12 @@ type Reporter interface {
 	Documents(ctx context.Context, q Querier, f ReportFilter) ([]Document, error)
 }
 
+// DocumentFinder is optional: a module that can look up one of its documents by ID (a sale's or a refund's) lets
+// the core act on it without a date range: e-invoices (IRN, ZATCA QR) and accounting links use it.
+type DocumentFinder interface {
+	Document(ctx context.Context, q Querier, businessID, id string) (Document, error) // apperr.ErrNotFound when unknown
+}
+
 // ReportFilter: one business, optionally some of its stores, [From, To).
 type ReportFilter struct {
 	BusinessID string

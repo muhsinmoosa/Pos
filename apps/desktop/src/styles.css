@@ -398,3 +398,21 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .pick-list li { border-bottom: 1px solid var(--border); }
 .pick-row { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 10px 6px; cursor: pointer; }
 .pick-row:hover, .pick-row:focus-visible { background: var(--bg-soft, rgba(0,0,0,0.04)); }
+
+/* ---------- core screens (customers, shifts, reports, devices) ---------- */
+.chart { width: 100%; height: auto; max-height: 240px; }
+.chart-bar:hover path { fill: var(--primary-hover); }
+.qr { image-rendering: pixelated; background: #fff; border-radius: 6px; }
+.store-tax { border-top: 1px solid var(--border); padding: 10px 0; display: grid; gap: 8px; }
+.template { border-top: 1px solid var(--border); padding: 10px 0; display: grid; gap: 6px; }
+.template textarea { width: 100%; }
+a.badge { text-decoration: none; }
+.cdisplay { min-height: 100vh; display: flex; flex-direction: column; background: #0f172a; color: #f8fafc; font-size: 28px; }
+.cdisplay.idle { align-items: center; justify-content: center; gap: 16px; }
+.cdisplay header { padding: 20px 32px; font-weight: 700; border-bottom: 1px solid #334155; }
+.cdisplay-body { flex: 1; display: flex; gap: 32px; padding: 20px 32px; overflow: hidden; }
+.cdisplay-body table { flex: 1; border-collapse: collapse; align-self: flex-start; }
+.cdisplay-body td { padding: 8px 0; border-bottom: 1px solid #1e293b; }
+.cdisplay-body .num { text-align: right; padding-left: 24px; font-variant-numeric: tabular-nums; }
+.cdisplay-qr { background: #fff; padding: 12px; border-radius: 12px; align-self: center; }
+.cdisplay footer { display: flex; justify-content: space-between; padding: 24px 32px; font-size: 44px; background: #1e293b; }

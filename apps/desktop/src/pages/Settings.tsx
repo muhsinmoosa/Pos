@@ -9,11 +9,19 @@ import { dateTime, localTimezone } from "../lib/format";
 import { limitModule, limitName, roleName, rolesFor, useModuleCatalog } from "../lib/moduleCatalog";
 import { useSession } from "../lib/session";
 import { activeModules, capitalize, locationWord, moduleById } from "../modules/registry";
+import { DevicesTab, PinTab } from "./settings/Devices";
+import { AccountingTab, EInvoiceTab, LoyaltyTab, MessagingTab, PaymentsTab } from "./settings/Growth";
+import { TaxLegalTab } from "./settings/TaxLegal";
 
+/**
+ * Settings. Owners/admins see everything; store managers see staff, this device's printers and their PIN.
+ */
 export function SettingsPage() {
-  const { business, modules } = useSession();
+  const { business, modules, can } = useSession();
   if (!business) return <div className="empty">No business.</div>;
-  const moduleTabs = activeModules(modules).flatMap((m) => (m.settings ? [m.settings] : []));
+  const admin = can.admin;
+  const moduleTabs = admin ? activeModules(modules).flatMap((m) => (m.settings ? [m.settings] : [])) : [];
+  const home = admin ? "stores" : "staff";
   return (
     <div className="page">
       <div className="page-head">
@@ -21,27 +29,43 @@ export function SettingsPage() {
         <span className="muted">{business.name}</span>
       </div>
       <nav className="tabs">
-        <NavLink to="stores">{capitalize(locationWord(modules, true))}</NavLink>
+        {admin && <NavLink to="stores">{capitalize(locationWord(modules, true))}</NavLink>}
         <NavLink to="staff">Staff</NavLink>
-        <NavLink to="business">Business</NavLink>
+        {admin && <NavLink to="business">Business</NavLink>}
+        {admin && <NavLink to="tax">Tax &amp; legal</NavLink>}
+        {admin && <NavLink to="loyalty">Loyalty</NavLink>}
+        {admin && <NavLink to="messages">Messages</NavLink>}
+        {admin && <NavLink to="einvoice">E-invoice</NavLink>}
+        {admin && <NavLink to="accounting">Accounting</NavLink>}
+        {admin && <NavLink to="payments">Payments</NavLink>}
         {business.role && <NavLink to="modules">Modules</NavLink>}
         {moduleTabs.map((t) => (
           <NavLink key={t.path} to={`m/${t.path}`}>
             {t.label}
           </NavLink>
         ))}
-        <NavLink to="plan">Plan</NavLink>
+        {admin && <NavLink to="plan">Plan</NavLink>}
+        <NavLink to="devices">Devices</NavLink>
+        <NavLink to="pin">My PIN</NavLink>
       </nav>
       <Routes>
-        <Route index element={<Navigate to="stores" replace />} />
-        <Route path="stores" element={<StoresTab business={business} />} />
+        <Route index element={<Navigate to={home} replace />} />
+        {admin && <Route path="stores" element={<StoresTab business={business} />} />}
         <Route path="staff" element={<StaffTab business={business} />} />
-        <Route path="business" element={<BusinessTab business={business} />} />
+        {admin && <Route path="business" element={<BusinessTab business={business} />} />}
+        {admin && <Route path="tax" element={<TaxLegalTab business={business} />} />}
+        {admin && <Route path="loyalty" element={<LoyaltyTab business={business} />} />}
+        {admin && <Route path="messages" element={<MessagingTab business={business} />} />}
+        {admin && <Route path="einvoice" element={<EInvoiceTab business={business} />} />}
+        {admin && <Route path="accounting" element={<AccountingTab business={business} />} />}
+        {admin && <Route path="payments" element={<PaymentsTab business={business} />} />}
         {business.role && <Route path="modules" element={<ModulesTab business={business} />} />}
         {moduleTabs.map((t) => (
           <Route key={t.path} path={`m/${t.path}`} element={t.element} />
         ))}
-        <Route path="plan" element={<PlanTab business={business} />} />
+        {admin && <Route path="plan" element={<PlanTab business={business} />} />}
+        <Route path="devices" element={<DevicesTab />} />
+        <Route path="pin" element={<PinTab business={business} />} />
       </Routes>
     </div>
   );

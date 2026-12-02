@@ -29,7 +29,19 @@ The architecture overview is in the root `README.md`.
 - `internal/business`: businesses, locations (`stores`), staff and modules.
   - Staff hold several store roles; the `member` tuple is written with the first role and removed with the last.
   - Modules are turned on and off with `EnableModule` / `DisableModule`; at least one stays on.
-  - Module-facing helpers: `RequireBusiness`, `RequireStore`, `Settings`, `CheckLimit`, `StoreBusiness`.
+  - Module-facing helpers: `RequireBusiness`, `RequireStore`, `Settings`, `CheckLimit`, `StoreBusiness`; commerce
+    (`Seller`, `TaxRate`, customers, `RecordPayment`, `Approve`, `Audit`, suppliers) and growth helpers, listed in
+    `../docs/modules.md`.
+  - Commerce: `taxrates.go`, `customers.go` (credit/khata), `suppliers.go`, `shifts.go` (X/Z, `RecordPayment`),
+    `audit.go` (PINs, `Approve`, audit log), `reports.go` + `gstr1.go` (built from modules' `Documents`).
+  - Growth: `settings.go` (per-business JSON sections in `business_settings`; `Integrations` = providers from
+    config, `DevIntegrations` sandboxes by default), `loyalty.go` (points as expiring lots, FIFO), `vouchers.go`
+    (gift vouchers, store credit), `messages.go` (templates, consent, `message_log`), `einvoices.go` (one per module
+    document), `exports.go` (Tally XML, journal CSV), `payintents.go` (UPI QR, card terminals). Routes in
+    `growth_http.go`.
+  - Sub-packages, no database: `einvoice` (IRP payload, IRN, sandbox, GSP client, ZATCA TLV QR), `messaging`
+    (WhatsApp Cloud API, Twilio-style SMS, `Log`), `payments` (UPI deep link, `Terminal` + sandbox),
+    `accounting` (vouchers → Tally XML / CSV), `minor` (minor units → decimal text).
 - `internal/db`: pgx pool plus goose. Core migrations live here; each module's migrations run after them, with their own version table.
 - `internal/apperr`: error kinds → JSON.
   - 404 `not_found`, 403 `forbidden`, 422 `invalid` (with `field`), 409 `conflict`, 402 `plan_limit` (with `limit` key and `max`).
@@ -92,6 +104,20 @@ Core:
   - `GET|POST /businesses/:bid/members`, `DELETE /businesses/:bid/members/:uid`
   - `GET|POST /stores/:sid/members`, `DELETE /stores/:sid/members/:uid[?role=]`
 - Platform: `GET /platform/businesses`, `PUT /platform/businesses/:bid/plan`
+- Tax: `GET /public/tax-presets`, `GET|POST /businesses/:bid/tax-rates`, `PUT …/tax-rates/:rid`, `POST …/tax-rates/preset`
+- Customers: `GET|POST /businesses/:bid/customers` (`q`, `due`), `GET|PUT …/:cid`, `GET …/:cid/ledger`, `POST …/:cid/payments`,
+  `POST …/:cid/adjustments`, `GET …/:cid/points`, `POST …/:cid/points/adjustments`, `POST …/:cid/messages/dues`
+- Suppliers: `GET|POST /businesses/:bid/suppliers`, `GET|PUT …/:spid`, `GET …/:spid/ledger`, `POST …/:spid/payments`
+- Shifts: `GET|POST /stores/:sid/shifts`, `GET …/current`, `GET …/:shid`, `POST …/:shid/cash`, `POST …/:shid/close`
+- PIN and audit: `GET|PUT /businesses/:bid/pin`, `GET /businesses/:bid/audit` (`storeId`, `action` prefix, `from`, `to`)
+- Reports: `GET /businesses/:bid/reports/sales|tax|gstr1|documents.csv` (`from`, `to`, `storeId`)
+- Growth settings: `GET /businesses/:bid/settings`, `PUT …/settings/loyalty|messaging|einvoice|accounting|payments`
+- Vouchers: `GET|POST /businesses/:bid/vouchers` (`q`, `active`), `GET …/:code`, `POST …/:code/void`
+- Messages: `GET /businesses/:bid/message-templates`, `PUT …/message-templates/:key/:channel`, `GET /businesses/:bid/messages`,
+  `POST /stores/:sid/messages/receipt`
+- E-invoices: `POST /stores/:sid/einvoices`, `GET /businesses/:bid/einvoices`, `POST …/einvoices/:eid/cancel`, `POST …/einvoices/:eid/eway-bill`
+- Accounting export: `GET /businesses/:bid/exports/tally.xml`, `GET …/exports/journal.csv`
+- Payments: `POST /stores/:sid/payments` (upi | card), `GET …/payments/:pid` (polls the terminal), `POST …/:pid/confirm` (UPI), `POST …/:pid/cancel`
 
 Retail (`/businesses/:bid/retail`, `/stores/:sid/retail`):
 - `categories`, `products` (CRUD)

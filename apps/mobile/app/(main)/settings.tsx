@@ -8,7 +8,7 @@ import { isPlanLimit, planLimitMessage, showError } from "../../src/errors";
 import { UpgradeNotice, UsageBadge } from "../../src/UpgradeNotice";
 import { useOutbox } from "../../src/modules/retail/outbox";
 import { planName, roleInfo, roleName, useModuleInfo } from "../../src/moduleInfo";
-import { isBusinessAdmin } from "../../src/roles";
+import { hasRole, isBusinessAdmin } from "../../src/roles";
 import { API_URL } from "../../src/config";
 import { Badge, Button, Card, Chips, Field, H2, Muted, Row, s } from "../../src/ui";
 import { colors, space } from "../../src/theme";
@@ -199,12 +199,36 @@ export default function Settings() {
 
   const industryModules = (infos ?? []).filter((m) => m.id !== "core");
 
+  // Core screens every business has (app/core/).
+  const coreLinks: [string, string, boolean][] = [
+    ["Customers", "/core/customers", true],
+    ["Shift", "/core/shift", true],
+    ["Vouchers", "/core/vouchers", true],
+    ["Suppliers", "/core/suppliers", hasRole(roles, "manager")],
+    ["Reports", "/core/reports", hasRole(roles, "manager")],
+    ["Audit log", "/core/audit", isBizAdmin],
+    [isBizAdmin ? "Tax & legal, my PIN" : "My approval PIN", "/core/business", true],
+  ];
+
   return (
     <ScrollView
       style={s.screen}
       contentContainerStyle={[s.content, { maxWidth: 720, width: "100%", alignSelf: "center" }]}
       keyboardShouldPersistTaps="handled"
     >
+      <Card style={{ gap: space.xs }}>
+        <H2>Business</H2>
+        {coreLinks
+          .filter(([, , show]) => show)
+          .map(([label, href]) => (
+            <Pressable key={href} onPress={() => router.push(href as never)}>
+              <Row style={{ justifyContent: "space-between", minHeight: 44 }}>
+                <Text style={s.body}>{label}</Text>
+                <Text style={{ color: colors.primary }}>›</Text>
+              </Row>
+            </Pressable>
+          ))}
+      </Card>
       {business ? (
         <Card style={{ gap: space.sm }}>
           <Row style={{ justifyContent: "space-between" }}>

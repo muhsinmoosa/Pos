@@ -48,7 +48,7 @@ func scanShift(row pgx.Row) (Shift, error) {
 type Payment struct {
 	StoreID   string
 	UserID    string
-	Kind      string // sale, refund, due, pay_in, pay_out
+	Kind      string // sale, refund, due, voucher (gift voucher sold), pay_in, pay_out
 	Method    string // cash, card, upi, account…
 	Amount    int64  // > 0 came in
 	RefModule string
@@ -220,9 +220,10 @@ type MethodTotal struct {
 // ShiftReport is the X report while a shift is open and the Z report once it is closed.
 type ShiftReport struct {
 	Shift
-	Sales        int64         `json:"sales"`   // money in from sales (all methods)
-	Refunds      int64         `json:"refunds"` // money paid back (negative)
-	Dues         int64         `json:"dues"`    // customers settling their accounts
+	Sales        int64         `json:"sales"`    // money in from sales (all methods)
+	Refunds      int64         `json:"refunds"`  // money paid back (negative)
+	Dues         int64         `json:"dues"`     // customers settling their accounts
+	Vouchers     int64         `json:"vouchers"` // gift vouchers sold
 	PayIns       int64         `json:"payIns"`
 	PayOuts      int64         `json:"payOuts"` // negative
 	ByMethod     []MethodTotal `json:"byMethod"`
@@ -265,6 +266,8 @@ func (s *Service) report(ctx context.Context, shiftID string) (ShiftReport, erro
 			r.Refunds += amount
 		case "due":
 			r.Dues += amount
+		case "voucher":
+			r.Vouchers += amount
 		case "pay_in":
 			r.PayIns += amount
 		case "pay_out":
@@ -273,7 +276,7 @@ func (s *Service) report(ctx context.Context, shiftID string) (ShiftReport, erro
 		if method == "cash" {
 			cash += amount
 		}
-		if kind == "sale" || kind == "refund" || kind == "due" {
+		if kind == "sale" || kind == "refund" || kind == "due" || kind == "voucher" {
 			found := false
 			for i := range r.ByMethod {
 				if r.ByMethod[i].Method == method {

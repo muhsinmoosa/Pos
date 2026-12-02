@@ -4,6 +4,15 @@ import { RestaurantClient } from "./restaurant";
 import { RetailClient } from "./retail";
 import type {
   AuditRecord,
+  EInvoice,
+  GrowthSection,
+  GrowthSettings,
+  IssueVoucherInput,
+  MessageRecord,
+  MessageTemplate,
+  PaymentIntent,
+  PointsRecord,
+  Voucher,
   AuthConfig,
   Business,
   Customer,
@@ -187,6 +196,74 @@ export class PosClient {
   gstr1 = (bid: string, r: ReportRange) => this.request<unknown>("GET", `/businesses/${bid}/reports/gstr1${qs(r)}`);
   /** Path (relative to the API URL) of the invoice-line CSV; fetch it with the auth header. */
   documentsCsvPath = (bid: string, r?: ReportRange) => `/businesses/${bid}/reports/documents.csv${qs(r)}`;
+  /** Tally import file (sales, credit notes, dues receipts) for the range; fetch with the auth header. */
+  tallyXmlPath = (bid: string, r?: ReportRange) => `/businesses/${bid}/exports/tally.xml${qs(r)}`;
+  /** Journal CSV (one row per ledger line) for other accounting packages. */
+  journalCsvPath = (bid: string, r?: ReportRange) => `/businesses/${bid}/exports/journal.csv${qs(r)}`;
+
+  // Growth settings: loyalty, messages, e-invoices, accounting ledgers, payments. Staff read; owners/admins write.
+  growthSettings = (bid: string) => this.request<GrowthSettings>("GET", `/businesses/${bid}/settings`);
+  updateGrowthSettings = <S extends GrowthSection>(bid: string, section: S, v: Omit<GrowthSettings[S], never>) =>
+    this.request<GrowthSettings>("PUT", `/businesses/${bid}/settings/${section}`, v);
+
+  // Loyalty points
+  customerPoints = (bid: string, cid: string, q?: { limit?: number; offset?: number }) =>
+    this.request<{ points: number; entries: PointsRecord[] }>("GET", `/businesses/${bid}/customers/${cid}/points${qs(q)}`);
+  /** Owners/admins (audited). points > 0 adds. */
+  adjustPoints = (bid: string, cid: string, points: number, note: string) =>
+    this.request<{ points: number }>("POST", `/businesses/${bid}/customers/${cid}/points/adjustments`, { points, note });
+
+  // Gift vouchers and store credit (pay with method "voucher" + the code)
+  vouchers = (bid: string, q?: { q?: string; active?: boolean; limit?: number; offset?: number }) =>
+    this.request<Voucher[]>("GET", `/businesses/${bid}/vouchers${qs(q)}`);
+  /** Sell (money goes into the shift) or give away (manager / approvalPin, audited). */
+  issueVoucher = (bid: string, v: IssueVoucherInput) => this.request<Voucher>("POST", `/businesses/${bid}/vouchers`, v);
+  /** Balance check at the till. */
+  voucher = (bid: string, code: string) => this.request<Voucher>("GET", `/businesses/${bid}/vouchers/${encodeURIComponent(code)}`);
+  voidVoucher = (bid: string, code: string, reason: string) =>
+    this.request<Voucher>("POST", `/businesses/${bid}/vouchers/${encodeURIComponent(code)}/void`, { reason });
+
+  // Messages (WhatsApp / SMS)
+  messageTemplates = (bid: string) => this.request<MessageTemplate[]>("GET", `/businesses/${bid}/message-templates`);
+  /** Empty body = back to the built-in text. */
+  saveMessageTemplate = (
+    bid: string,
+    key: MessageTemplate["key"],
+    channel: MessageTemplate["channel"],
+    t: { body: string; providerTemplate?: string; language?: string },
+  ) => this.request<MessageTemplate>("PUT", `/businesses/${bid}/message-templates/${key}/${channel}`, t);
+  messages = (bid: string, q?: { status?: string; limit?: number; offset?: number }) =>
+    this.request<MessageRecord[]>("GET", `/businesses/${bid}/messages${qs(q)}`);
+  /** The till's "Send bill". requested: the customer asked (no opt-in needed). A failed send is a record, not an error. */
+  sendReceipt = (
+    sid: string,
+    m: { customerId?: string; phone?: string; refModule: string; refId: string; refNo: string; total: number; link?: string; requested?: boolean },
+  ) => this.request<MessageRecord>("POST", `/stores/${sid}/messages/receipt`, m);
+  sendDuesReminder = (bid: string, cid: string) =>
+    this.request<MessageRecord>("POST", `/businesses/${bid}/customers/${cid}/messages/dues`);
+
+  // E-invoices (India IRN, Saudi ZATCA QR)
+  /** Generate (or get) the e-invoice of a module document. date (YYYY-MM-DD) helps find it. */
+  createEInvoice = (sid: string, e: { module: string; documentId: string; date?: string }) =>
+    this.request<EInvoice>("POST", `/stores/${sid}/einvoices`, e);
+  einvoices = (bid: string, q?: { module?: string; documentId?: string; status?: string; limit?: number; offset?: number }) =>
+    this.request<EInvoice[]>("GET", `/businesses/${bid}/einvoices${qs(q)}`);
+  cancelEInvoice = (bid: string, id: number, reason: string) =>
+    this.request<EInvoice>("POST", `/businesses/${bid}/einvoices/${id}/cancel`, { reason });
+  ewayBill = (
+    bid: string,
+    id: number,
+    e: { distanceKm: number; transportMode?: "road" | "rail" | "air" | "ship"; transporterId?: string; vehicleNo?: string },
+  ) => this.request<EInvoice>("POST", `/businesses/${bid}/einvoices/${id}/eway-bill`, e);
+
+  // Payments by dynamic UPI QR or card terminal. Pass the succeeded intent's id with the module payment (intentId).
+  startPayment = (sid: string, p: { method: "upi" | "card"; amount: number; refModule?: string; refId?: string; refNo?: string }) =>
+    this.request<PaymentIntent>("POST", `/stores/${sid}/payments`, p);
+  /** Poll while pending (asks the card terminal). */
+  payment = (sid: string, pid: string) => this.request<PaymentIntent>("GET", `/stores/${sid}/payments/${pid}`);
+  /** UPI: the cashier saw the money arrive (audited). */
+  confirmPayment = (sid: string, pid: string) => this.request<PaymentIntent>("POST", `/stores/${sid}/payments/${pid}/confirm`);
+  cancelPayment = (sid: string, pid: string) => this.request<PaymentIntent>("POST", `/stores/${sid}/payments/${pid}/cancel`);
 }
 
 export type StoreInput = Pick<

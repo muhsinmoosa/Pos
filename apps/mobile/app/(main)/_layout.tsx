@@ -5,6 +5,7 @@ import { allTabs, visibleTabs } from "../../src/modules/registry";
 import { useUnavailableTabs } from "../../src/modules/availability";
 import { HeaderRight } from "../../src/HeaderRight";
 import { colors } from "../../src/theme";
+import { hasRole } from "../../src/roles";
 
 const icon = (glyph: string) =>
   function TabIcon({ color }: { color: ColorValue }) {
@@ -22,7 +23,7 @@ export default function MainTabs() {
   // While signing out / switching away, the guard unmounts us; render nothing meanwhile.
   if (!store) return null;
   const shown = new Set(visibleTabs(enabledModules, roles, unavailable).map((t) => t.name));
-  const many = shown.size > 5;
+  const many = shown.size + (hasRole(roles, "manager") ? 1 : 0) > 5;
   return (
     <Tabs
       backBehavior="history"
@@ -35,6 +36,8 @@ export default function MainTabs() {
     >
       {/* Sends the user to their first tab. */}
       <Tabs.Screen name="index" options={{ href: null, headerShown: false }} />
+      {/* Core: the owner dashboard (managers and owners), first in the tab bar. */}
+      <Tabs.Screen name="dashboard" options={{ title: "Today", tabBarIcon: icon("◷"), href: hasRole(roles, "manager") ? undefined : null }} />
       {allTabs().map(({ tab }) => (
         <Tabs.Screen
           key={tab.name}

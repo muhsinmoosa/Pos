@@ -11,6 +11,17 @@ const bridge: PosBridge = {
   signOut: (opts) => ipcRenderer.invoke("auth:signOut", opts ?? {}),
   printReceipt: (html, opts) => ipcRenderer.invoke("print:receipt", html, opts ?? {}),
   listPrinters: () => ipcRenderer.invoke("print:list"),
+  printRaw: (target, bytes) => ipcRenderer.invoke("print:raw", target, bytes),
+  openCustomerDisplay: () => ipcRenderer.invoke("display:open"),
+  closeCustomerDisplay: () => ipcRenderer.invoke("display:close"),
+  updateCustomerDisplay: (state) => ipcRenderer.invoke("display:update", state),
+  onCustomerDisplay: (cb) => {
+    const listener = (_e: unknown, state: unknown) => cb(state);
+    ipcRenderer.on("display:state", listener);
+    return () => ipcRenderer.removeListener("display:state", listener);
+  },
+  listSerialPorts: () => ipcRenderer.invoke("serial:list"),
+  setSerialPort: (portId) => ipcRenderer.invoke("serial:set", portId),
 };
 
 contextBridge.exposeInMainWorld("pos", bridge);

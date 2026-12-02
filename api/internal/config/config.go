@@ -26,6 +26,8 @@ type Config struct {
 
 	OnlineOrders OnlineOrders
 
+	Integrations Integrations
+
 	// Emails (Kratos identities) made platform admins on sign-in. Bootstrap for the operators.
 	PlatformAdminEmails []string
 }
@@ -63,6 +65,19 @@ type OnlineOrders struct {
 	UrbanPiperURL string
 	// Offer the "sandbox" provider (simulated orders). Default: on outside production.
 	Sandbox bool
+}
+
+// Integrations are the outside services of the growth features. Each is offered only when configured.
+type Integrations struct {
+	// Sandbox offers stand-ins: messages only logged, a fake e-invoice portal, a card terminal that approves.
+	// Default: on outside production.
+	Sandbox bool
+	// WhatsApp Cloud API (Meta).
+	WhatsAppURL, WhatsAppPhoneNumberID, WhatsAppToken string
+	// SMS through a Twilio-compatible API.
+	SMSURL, SMSAccountSID, SMSAuthToken, SMSFrom string
+	// E-invoices (India IRN) through a GST Suvidha Provider exposing the IRP API.
+	GSPURL, GSPClientID, GSPClientSecret, GSPAuthToken string
 }
 
 type OpenFGA struct {
@@ -114,6 +129,20 @@ func Load() (Config, error) {
 		PublicURL:     env("PUBLIC_API_URL", "http://localhost:8080"),
 		UrbanPiperURL: env("URBANPIPER_API_URL", "https://pos-int.urbanpiper.com"),
 		Sandbox:       env("ONLINE_ORDERS_SANDBOX", sandboxDefault) == "true",
+	}
+	c.Integrations = Integrations{
+		Sandbox:               env("INTEGRATIONS_SANDBOX", sandboxDefault) == "true",
+		WhatsAppURL:           os.Getenv("WHATSAPP_API_URL"),
+		WhatsAppPhoneNumberID: os.Getenv("WHATSAPP_PHONE_NUMBER_ID"),
+		WhatsAppToken:         os.Getenv("WHATSAPP_TOKEN"),
+		SMSURL:                os.Getenv("SMS_API_URL"),
+		SMSAccountSID:         os.Getenv("SMS_ACCOUNT_SID"),
+		SMSAuthToken:          os.Getenv("SMS_AUTH_TOKEN"),
+		SMSFrom:               os.Getenv("SMS_FROM"),
+		GSPURL:                os.Getenv("EINVOICE_GSP_URL"),
+		GSPClientID:           os.Getenv("EINVOICE_GSP_CLIENT_ID"),
+		GSPClientSecret:       os.Getenv("EINVOICE_GSP_CLIENT_SECRET"),
+		GSPAuthToken:          os.Getenv("EINVOICE_GSP_AUTH_TOKEN"),
 	}
 	if c.OnlineOrders.UrbanPiperURL == "off" {
 		c.OnlineOrders.UrbanPiperURL = ""
