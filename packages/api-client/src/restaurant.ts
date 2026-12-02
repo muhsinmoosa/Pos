@@ -136,9 +136,25 @@ export class RestaurantClient {
   /**
    * Split payments add up; paid in full closes the order and frees the table. Only cash can be overpaid (change).
    * "account" charges the linked customer's credit. tip is on top (not revenue). id (client UUID) makes a retry a
-   * no-op. 409 field "shift" when the outlet requires an open shift ("Open a shift first").
+   * no-op. 409 field "shift" when the outlet requires an open shift ("Open a shift first"). "points" (409 field
+   * "points" when short) needs the linked customer. Once paid: points earned (order.pointsEarned), the bill sent by
+   * message to an opted-in customer, and a B2B e-invoice when e-invoicing is on (see invoice()).
    */
-  pay = (sid: string, id: string, p: { id?: string; method: PaymentMethod; amount: number; tip?: number; reference?: string }) =>
+  pay = (
+    sid: string,
+    id: string,
+    p: {
+      id?: string;
+      method: PaymentMethod;
+      amount: number;
+      tip?: number;
+      reference?: string;
+      /** method "voucher": the gift voucher or store credit code. */
+      voucherCode?: string;
+      /** card/upi taken with TakePayment (terminal or UPI QR): the succeeded intent's id. */
+      intentId?: string;
+    },
+  ) =>
     this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/payments`), p);
   /** A manager or a manager's PIN; not after payments; audited. Tickets the kitchen hasn't started give their ingredients back. */
   cancel = (sid: string, id: string, reason: string, approvalPin?: string) =>

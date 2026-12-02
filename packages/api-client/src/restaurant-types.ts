@@ -1,6 +1,6 @@
 // Restaurant module ("hotel" in South Asian usage): /businesses/:bid/restaurant/… and /stores/:sid/restaurant/…
 // Quantities are decimals (0.25 kg); money is minor units; tax in basis points (GST on food: 500 = 5%).
-import type { PaymentMethod, TaxAmount } from "./types";
+import type { EInvoice, PaymentMethod, TaxAmount } from "./types";
 
 export type FoodType = "veg" | "non_veg" | "egg";
 export type IngredientUnit = "g" | "kg" | "ml" | "l" | "each";
@@ -343,6 +343,8 @@ export interface RestaurantOrder {
   change: number;
   /** On top of the bill, not revenue. */
   tips: number;
+  /** Loyalty points the linked customer earned when it was paid. */
+  pointsEarned: number;
   balance: number;
   /** Given when the bill is first printed, e.g. "MAIN/00042"; "" before. */
   invoiceNo: string;
@@ -532,6 +534,8 @@ export interface InvoiceSeller {
 export interface RestaurantInvoice {
   order: RestaurantOrder;
   seller: InvoiceSeller;
+  /** India B2B IRN + signed QR, Saudi ZATCA QR; null when none. Print signedQr as a QR code. */
+  eInvoice: EInvoice | null;
 }
 
 export type SplitInput =
