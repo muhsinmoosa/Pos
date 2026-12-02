@@ -4,6 +4,10 @@ A hosted business platform with native apps. It has a small **core** (sign-in, b
 permissions) and **modules** for each kind of business, which a business turns on:
 
 * **retail**: point of sale for supermarkets, hypermarkets, groceries and shops.
+  * Barcode and weighing-scale tills that work offline, packs, variants, MRP, promotions and price lists, held bills,
+    exchanges, tax invoices and credit notes.
+  * Stock per store with batches and expiry, counts, transfers; purchasing (orders, goods received, returns,
+    reorder suggestions); barcode and shelf labels.
 * **restaurant**: hotel (restaurant) ERP.
   * Menu and recipes, ingredient stock, tables, KOT and a kitchen display, bills.
   * Swiggy and Zomato orders through UrbanPiper, with dishes going "sold out" when their ingredients run out.

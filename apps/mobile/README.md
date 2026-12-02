@@ -4,7 +4,9 @@ Expo (SDK 58, managed workflow, TypeScript, expo-router) app for the businesses 
 is **modular**: a core (sign-in, businesses, locations, staff, plan, modules on/off) plus one folder per industry
 module, shown only when the module is on for the business and the user's roles allow it:
 
-- **retail** — register with camera barcode scanning, offline sales queue, products, inventory, sales/refunds, daily report
+- **retail** — register with camera barcode scanning (packs, scale labels, variants), customers and on-account,
+  held bills, offline sales queue, products, inventory (expiry, counts, incoming transfers, goods received, reorder),
+  sales with refunds and exchanges, tax invoices as text/PDF, daily report
 - **restaurant** ("Restaurant / Hotel" — a hotel in the South Asian sense, an eatery) — tables (floor by area, guests,
   takeaway / delivery), order screen (menu with veg/non-veg marks and availability, notes, send KOTs, bill with
   discount, split payments with change, void, move table, cancel), kitchen display (KOTs by station, age timers),
@@ -103,7 +105,7 @@ app/                          expo-router routes (thin files; screens live in sr
   (main)/_layout.tsx          tabs built from the module registry; hidden tabs get href: null
   (main)/index.tsx            redirects to the user's first visible tab
   (main)/settings.tsx         core: plan limits, modules on/off, locations, staff (several roles each)
-  (main)/register.tsx, sales/, products/, inventory.tsx, reports.tsx      → src/modules/retail/screens
+  (main)/register.tsx, sales/, products/, inventory/, reports.tsx      → src/modules/retail/screens
   (main)/tables, orders, online, kitchen, stock, restaurant-report .tsx   → src/modules/restaurant/screens
   restaurant-order/[id].tsx   → restaurant OrderScreen (full-screen order on phones; tablets show it as a pane)
 src/

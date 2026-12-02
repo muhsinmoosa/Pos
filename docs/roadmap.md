@@ -14,7 +14,9 @@ gst.gov.in before building to them._
   suppliers, shifts with X/Z, manager PINs, audit log, cross-module reports (GSTR-1, CSV), and the growth pieces
   marked below. Screens on desktop and mobile.
 * **Retail:** products (one barcode, unit, cost, tax), stock per store with a movement log, offline idempotent
-  sales, split payments, partial refunds.
+  sales, split payments, partial refunds. Since this roadmap: Phase 1 in retail (tax rates and codes, place of
+  supply, customers and credit, approvals, round-off, credit notes, core reports) and all of Phase 2, plus the
+  growth payments (points, vouchers, store credit, UPI/card intents, e-invoices, automatic bills).
 * **Restaurant:** menu with recipes and food cost, ingredient stock, tables, KOT by station, kitchen display, bill
   discount, split payments, Swiggy/Zomato through UrbanPiper.
 
@@ -34,16 +36,16 @@ gst.gov.in before building to them._
 
 | Feature | Level |
 |---|---|
-| Bill-level discount, hold and recall bills, exchanges | T |
-| Several barcodes per product, pack sizes (case of 12 → each), MRP | T |
-| Weighing-scale labels (EAN-13 with prefix 2x: PLU plus weight or price) | T |
-| Variants (size, colour) | T |
-| Batches with expiry, first-expiry-first-out, near-expiry alerts | T |
-| Suppliers, purchase orders, goods received (GRN), purchase returns, supplier dues | T |
-| Stock counts (count sessions with scanning, variance report), transfers between stores | T |
-| Promotions: buy X get Y, slabs, combos, scheduled offers, price lists | T |
-| Barcode and shelf-label printing | T |
-| Reorder suggestions from sales | C |
+| Bill-level discount, hold and recall bills, exchanges | T — **built:** bill discount (amount/%) spread before tax, server-side held bills per store, exchanges with net settlement |
+| Several barcodes per product, pack sizes (case of 12 → each), MRP | T — **built:** extra barcodes, packs with their own price, MRP warnings |
+| Weighing-scale labels (EAN-13 with prefix 2x: PLU plus weight or price) | T — **built:** per-business label format, PLU, weight or price, decoded on the server and offline |
+| Variants (size, colour) | T — **built:** parent with options, variants with attributes, variant picker at the till |
+| Batches with expiry, first-expiry-first-out, near-expiry alerts | T — **built:** stock per batch, FEFO, block or warn on expired, expiry report and write-off |
+| Suppliers, purchase orders, goods received (GRN), purchase returns, supplier dues | T — **built:** core suppliers; retail POs, GRNs (free qty, batches, tax, landed cost), debit notes |
+| Stock counts (count sessions with scanning, variance report), transfers between stores | T — **built:** count sessions with scanning and variance at cost; transfers with discrepancies |
+| Promotions: buy X get Y, slabs, combos, scheduled offers, price lists | T — **built:** server-side engine (buy X get Y, slabs, % / amount off, bundles, schedules, coupons), price lists per customer |
+| Barcode and shelf-label printing | T — **built (desktop):** EAN-13 / Code 128 in code, label and shelf sizes |
+| Reorder suggestions from sales | C — **built:** from sales velocity and reorder levels, to a draft PO |
 
 ### Phase 3: restaurant
 
