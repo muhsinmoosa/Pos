@@ -18,6 +18,9 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/business"
+	"github.com/muhsinmoosa/pos/api/internal/business/einvoice"
+	"github.com/muhsinmoosa/pos/api/internal/business/messaging"
+	"github.com/muhsinmoosa/pos/api/internal/business/payments"
 	"github.com/muhsinmoosa/pos/api/internal/config"
 	"github.com/muhsinmoosa/pos/api/internal/db"
 	"github.com/muhsinmoosa/pos/api/internal/httpapi"
@@ -67,6 +70,25 @@ func moduleSettings(cfg config.Config) (modules.Settings, error) {
 		slog.Info("online orders enabled", "providers", len(providers))
 	}
 	return s, nil
+}
+
+// integrations turns config into the growth features' providers (messages, e-invoices, card terminals).
+func integrations(cfg config.Integrations) business.Integrations {
+	in := business.Integrations{Messaging: map[string]messaging.Provider{}, EInvoice: map[string]einvoice.Provider{},
+		Terminals: map[string]payments.Terminal{}}
+	if cfg.Sandbox {
+		in = business.DevIntegrations()
+	}
+	if cfg.WhatsAppPhoneNumberID != "" && cfg.WhatsAppToken != "" {
+		in.Messaging["whatsapp"] = messaging.WhatsApp{BaseURL: cfg.WhatsAppURL, PhoneNumberID: cfg.WhatsAppPhoneNumberID, Token: cfg.WhatsAppToken}
+	}
+	if cfg.SMSAccountSID != "" && cfg.SMSAuthToken != "" {
+		in.Messaging["sms"] = messaging.SMS{BaseURL: cfg.SMSURL, AccountSID: cfg.SMSAccountSID, AuthToken: cfg.SMSAuthToken, From: cfg.SMSFrom}
+	}
+	if cfg.GSPURL != "" {
+		in.EInvoice["gsp"] = einvoice.GSP{BaseURL: cfg.GSPURL, ClientID: cfg.GSPClientID, ClientSecret: cfg.GSPClientSecret, AuthToken: cfg.GSPAuthToken}
+	}
+	return in
 }
 
 func run() error {
@@ -140,6 +162,7 @@ func run() error {
 	}
 
 	bizSvc := business.NewService(pool, fga, outbox, reg)
+	bizSvc.SetIntegrations(integrations(cfg.Integrations))
 	modules.Wire(mods, pool, bizSvc)
 	router := httpapi.NewRouter(httpapi.Deps{
 		Auth:        auth.NewOry(h.AdminURL, cfg.KratosPublicURL, cfg.KratosAdminURL, h.RequiredScope),

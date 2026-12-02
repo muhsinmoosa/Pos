@@ -22,6 +22,21 @@ More modules (a clothing store, for example) plug in the same way: see [`docs/mo
 | Mobile: Android, iOS | Expo (React Native) | [`apps/mobile/`](apps/mobile) |
 | Shared typed API client | TypeScript | [`packages/api-client/`](packages/api-client) |
 
+## What the core gives every module
+
+Shared by every kind of business (screens on desktop and mobile; contracts in [`docs/modules.md`](docs/modules.md)):
+
+| Area | What |
+|---|---|
+| Tax and invoices | Tax rates of any country (components, inter-region), legal details, tax ID per location, round-off |
+| Customers and suppliers | Credit (khata) with statements and dues, supplier ledgers and payments |
+| Cash | Shifts with float, pay in/out, X and Z reports; manager PIN approvals; audit log |
+| Reports | Sales and tax across modules and locations, HSN summary, GSTR-1 JSON, CSV, Tally XML, journal CSV |
+| Growth | Loyalty points, gift vouchers and store credit, WhatsApp/SMS bills, e-invoices (India IRN, Saudi ZATCA QR), dynamic UPI QR and card terminals |
+| Hardware (desktop) | ESC/POS receipts and kitchen tickets over the network or CUPS, cash drawer, customer display, serial scale |
+
+Outside services are configured on the server (`.env.example`: WhatsApp, SMS, GSP); development uses sandboxes.
+
 ## Plans
 
 | Limit key | Declared by | Free | Pro |

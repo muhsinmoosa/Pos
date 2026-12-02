@@ -19,39 +19,42 @@ import (
 // later with PayDues. balance > 0 is what they owe.
 
 type Customer struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Phone       string    `json:"phone"`
-	Email       string    `json:"email"`
-	TaxID       string    `json:"taxId"`  // their GSTIN/VAT number: makes their invoices B2B
-	Region      string    `json:"region"` // their state, for place of supply
-	Address     string    `json:"address"`
-	Notes       string    `json:"notes"`
-	CreditLimit int64     `json:"creditLimit"`
-	Balance     int64     `json:"balance"`
-	Archived    bool      `json:"archived"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Phone        string    `json:"phone"`
+	Email        string    `json:"email"`
+	TaxID        string    `json:"taxId"`  // their GSTIN/VAT number: makes their invoices B2B
+	Region       string    `json:"region"` // their state, for place of supply
+	Address      string    `json:"address"`
+	Notes        string    `json:"notes"`
+	CreditLimit  int64     `json:"creditLimit"`
+	Balance      int64     `json:"balance"`
+	Points       int64     `json:"points"`       // loyalty points
+	MessageOptIn bool      `json:"messageOptIn"` // agreed to bills and offers by WhatsApp/SMS
+	Archived     bool      `json:"archived"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
-const customerCols = `id, name, phone, email, tax_id, region, address, notes, credit_limit, balance, archived, created_at`
+const customerCols = `id, name, phone, email, tax_id, region, address, notes, credit_limit, balance, points, message_opt_in, archived, created_at`
 
 func scanCustomer(row pgx.Row) (Customer, error) {
 	var c Customer
 	err := row.Scan(&c.ID, &c.Name, &c.Phone, &c.Email, &c.TaxID, &c.Region, &c.Address, &c.Notes, &c.CreditLimit,
-		&c.Balance, &c.Archived, &c.CreatedAt)
+		&c.Balance, &c.Points, &c.MessageOptIn, &c.Archived, &c.CreatedAt)
 	return c, err
 }
 
 type CustomerInput struct {
-	Name        string `json:"name"`
-	Phone       string `json:"phone"`
-	Email       string `json:"email"`
-	TaxID       string `json:"taxId"`
-	Region      string `json:"region"`
-	Address     string `json:"address"`
-	Notes       string `json:"notes"`
-	CreditLimit int64  `json:"creditLimit"`
-	Archived    bool   `json:"archived"`
+	Name         string `json:"name"`
+	Phone        string `json:"phone"`
+	Email        string `json:"email"`
+	TaxID        string `json:"taxId"`
+	Region       string `json:"region"`
+	Address      string `json:"address"`
+	Notes        string `json:"notes"`
+	CreditLimit  int64  `json:"creditLimit"`
+	MessageOptIn bool   `json:"messageOptIn"`
+	Archived     bool   `json:"archived"`
 }
 
 func (in *CustomerInput) clean() error {
@@ -170,9 +173,9 @@ func (s *Service) CreateCustomer(ctx context.Context, userID, businessID string,
 			return Customer{}, err
 		}
 	}
-	c, err := scanCustomer(s.pool.QueryRow(ctx, `INSERT INTO customers (business_id, name, phone, email, tax_id, region, address, notes, credit_limit)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+customerCols,
-		businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit))
+	c, err := scanCustomer(s.pool.QueryRow(ctx, `INSERT INTO customers (business_id, name, phone, email, tax_id, region, address, notes, credit_limit, message_opt_in)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+customerCols,
+		businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.MessageOptIn))
 	return c, phoneConflict(err)
 }
 
@@ -197,9 +200,9 @@ func (s *Service) UpdateCustomer(ctx context.Context, userID, businessID, id str
 		}
 	}
 	c, err := scanCustomer(s.pool.QueryRow(ctx, `UPDATE customers SET name = $3, phone = $4, email = $5, tax_id = $6, region = $7,
-		address = $8, notes = $9, credit_limit = $10, archived = $11, updated_at = now()
+		address = $8, notes = $9, credit_limit = $10, archived = $11, message_opt_in = $12, updated_at = now()
 		WHERE id = $1 AND business_id = $2 RETURNING `+customerCols,
-		id, businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.Archived))
+		id, businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.Archived, in.MessageOptIn))
 	return c, phoneConflict(err)
 }
 

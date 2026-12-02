@@ -6,11 +6,19 @@ import { errorMessage } from "./lib/api";
 import { SessionProvider, useMeQuery, useSession } from "./lib/session";
 import { ApprovalProvider } from "./lib/approval";
 import { visiblePages } from "./modules/registry";
+import { visibleCorePages } from "./pages/core";
+import { CustomerDisplayPage } from "./pages/CustomerDisplay";
 import { OnboardingPage } from "./pages/Onboarding";
 import { SettingsPage } from "./pages/Settings";
 import { SignInPage } from "./pages/SignIn";
 
 export function App() {
+  // The customer display window shows the cart only: no sign-in, no shell.
+  if (window.location.hash.startsWith("#/customer-display")) return <CustomerDisplayPage />;
+  return <SignedInApp />;
+}
+
+function SignedInApp() {
   const { status, offline } = useAuth();
   const me = useMeQuery(status === "signedIn" && !offline);
 
@@ -33,11 +41,12 @@ export function App() {
   );
 }
 
-/** Routes of the turned-on modules the user's roles allow (see modules/registry.ts), plus core Settings. */
+/** Routes of the turned-on modules the user's roles allow (see modules/registry.ts), plus the core's pages and Settings. */
 function AppRoutes() {
   const { modules, can } = useSession();
   const pages = visiblePages(modules, can);
-  const home = pages.find((p) => p.nav)?.path.replace(/\/\*$/, "") ?? (can.admin ? "settings" : null);
+  const core = visibleCorePages(can);
+  const home = pages.find((p) => p.nav)?.path.replace(/\/\*$/, "") ?? core[0]?.path ?? (can.admin ? "settings" : null);
   return (
     <Routes>
       <Route element={<Layout />}>
@@ -45,7 +54,10 @@ function AppRoutes() {
         {pages.map((p) => (
           <Route key={`${p.module.id}:${p.path}`} path={p.path} element={p.element} />
         ))}
-        {can.admin && <Route path="settings/*" element={<SettingsPage />} />}
+        {core.map((p) => (
+          <Route key={`core:${p.path}`} path={p.path} element={p.element} />
+        ))}
+        {can.manager && <Route path="settings/*" element={<SettingsPage />} />}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

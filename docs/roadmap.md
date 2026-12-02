@@ -10,6 +10,9 @@ gst.gov.in before building to them._
 
 * **Core:** sign-in, businesses, outlets, staff with several roles each, Free/Pro limits, one tax rate per item
   (inclusive or exclusive), daily report per module.
+* **Core since this roadmap (Phase 1 and 4 core):** tax rates for any country, legal details, customers with credit,
+  suppliers, shifts with X/Z, manager PINs, audit log, cross-module reports (GSTR-1, CSV), and the growth pieces
+  marked below. Screens on desktop and mobile.
 * **Retail:** products (one barcode, unit, cost, tax), stock per store with a movement log, offline idempotent
   sales, split payments, partial refunds.
 * **Restaurant:** menu with recipes and food cost, ingredient stock, tables, KOT by station, kitchen display, bill
@@ -61,14 +64,16 @@ gst.gov.in before building to them._
 
 | Feature | Level |
 |---|---|
-| Loyalty points, coupons, gift vouchers | C |
-| Bills and offers by WhatsApp/SMS | C |
-| E-invoice (IRN) and e-way bill through a GST service provider | C (required above ₹5 cr turnover) |
-| Tally export, then Zoho Books/QuickBooks/Xero | T (India) |
-| Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T |
-| Owner dashboard on mobile with live sales and alerts | C |
+| Loyalty points, coupons, gift vouchers | C — **core built:** points (expiring lots), gift vouchers, store credit; coupons are retail promotions |
+| Bills and offers by WhatsApp/SMS | C — **core built:** WhatsApp Cloud API / SMS providers, templates, opt-in, message log (offers not yet) |
+| E-invoice (IRN) and e-way bill through a GST service provider | C (required above ₹5 cr turnover) — **core built:** GSP interface + sandbox, IRN/QR per document, e-way bill; Saudi ZATCA QR |
+| Tally export, then Zoho Books/QuickBooks/Xero | T (India) — **built:** Tally XML vouchers with ledger mapping, journal CSV |
+| Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T — **built (desktop):** network/CUPS raw printing, drawer kick, Web Serial scale, second-screen display |
+| Owner dashboard on mobile with live sales and alerts | C — **built:** today/this week dashboard (alerts not yet) |
 | Central kitchen (indents, production, transfers), chain controls | D |
-| Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T |
+| Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T — **core built:** UPI QR (cashier confirms), `Terminal` interface + sandbox (real providers not yet) |
+
+The core pieces are wired into the modules' payment flows through the helpers in [`modules.md`](modules.md#growth-helpers-what-a-module-calls-when-it-takes-money).
 
 ## Design notes
 

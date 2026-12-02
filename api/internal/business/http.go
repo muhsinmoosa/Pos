@@ -47,6 +47,7 @@ func Paging(c *gin.Context) (int, int) {
 
 func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
 	h.registerCommerce(r)
+	h.registerGrowth(r)
 	r.GET("/me", func(c *gin.Context) {
 		u := auth.UserFrom(c)
 		ctx := c.Request.Context()

@@ -6,6 +6,8 @@ import { roleName } from "../lib/moduleCatalog";
 import { clearCachedMe, useSession } from "../lib/session";
 import { activeModules, capitalize, locationWord, visiblePages, type VisiblePage } from "../modules/registry";
 import { idbClear } from "../offline/idb";
+import { visibleCorePages } from "../pages/core";
+import { ShiftChip } from "./ShiftChip";
 
 /** App shell: sidebar with the nav of the turned-on modules the user may see, store picker, module status widgets. */
 export function Layout() {
@@ -67,7 +69,18 @@ export function Layout() {
               ))}
             </div>
           ))}
-          {can.admin && (
+          <div className="nav-group">
+            {groups.length > 0 && <div className="nav-heading">Business</div>}
+            {visibleCorePages(can).map((p) => (
+              <NavLink key={p.path} to={`/${p.path}`} className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
+                <span className="nav-icon" aria-hidden>
+                  {p.icon}
+                </span>
+                {p.label}
+              </NavLink>
+            ))}
+          </div>
+          {can.manager && (
             <div className="nav-group">
               <NavLink to="/settings" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
                 <span className="nav-icon" aria-hidden>
@@ -108,6 +121,7 @@ export function Layout() {
           ))}
           <div className="spacer" />
           {(!online || offline) && <span className="badge danger">Offline</span>}
+          {!offline && <ShiftChip />}
           {statusModules.map((m) => {
             const S = m.TopbarStatus!;
             return <S key={m.id} />;

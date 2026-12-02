@@ -26,6 +26,53 @@ data, and turning it back on brings everything back.
 | Quantities | `qty.ToMilli`, `qty.Amount` (decimal quantities as thousandths) |
 | Errors | `apperr.Invalidf(field, msg)` 422, `&apperr.Conflict{}` 409, `apperr.ErrNotFound` 404; `apperr.Reply(c, status, v, err)` |
 | Paging | `business.Paging(c)` |
+| Growth (loyalty, vouchers, messages, e-invoices, card/UPI) | the helpers below, all on `*business.Service` |
+
+## Growth helpers: what a module calls when it takes money
+
+Every helper that takes a `pgx.Tx` runs **inside the module's own sale/refund transaction**, so the sale and the points,
+voucher or payment-intent change commit or roll back together. Errors are `apperr` kinds (422 with a `field`,
+409 conflict); return them unchanged so the till shows the message.
+
+**Payment methods.** Besides `cash`, `card`, `upi`, `other` and `account`, a module that accepts them adds
+`points` and `voucher` (client: `GrowthPaymentMethod`). Record every payment with `RecordPayment` as before.
+
+| Payment line | In the sale's transaction | On a refund of it |
+|---|---|---|
+| `points` (amount in money) | `n, err := biz.RedeemPoints(ctx, tx, bid, customerID, amount, business.PointsEntry{StoreID, UserID, RefModule, RefID: saleID, RefNo})` — amount must be whole points (`LoyaltySettings.PointValue`), ≥ `MinRedeem`; 409 `points` when short | `biz.RefundPoints(ctx, tx, bid, customerID, business.PointsRefund{OrigRefID: saleID, Redeemed: refundedPointsMoney, Spend: refundedSpend, PointsEntry: {…RefID: refundID}})` |
+| `voucher` (+ `voucherCode`) | `v, err := biz.RedeemVoucher(ctx, tx, bid, code, amount, business.VoucherUse{StoreID, UserID, RefModule, RefID, RefNo})` — 422 `voucherCode` unknown; 409 `voucherCode` void/expired/not enough | `biz.RefundToVoucher(ctx, tx, bid, code, amount, use)` |
+| `card` / `upi` taken on a terminal or dynamic QR (+ `intentId`) | `err := biz.UsePaymentIntent(ctx, tx, storeID, intentID, method, amount, "<module>:<saleID>")` — checks store, method, amount, status succeeded, not used by another sale (same `usedBy` again is fine) | money goes back the usual way (cash/card reversal) |
+| refund as store credit | — | `v, err := biz.IssueStoreCredit(ctx, tx, bid, amount, business.StoreCredit{CustomerID, ValidDays, VoucherUse{…RefID: refundID}})`; record the refund payment as method `voucher` with `v.Code` (print it) |
+
+**Earning points.** After the payments, if the sale has a customer: `earned, err := biz.EarnPoints(ctx, tx, bid,
+customerID, spend, business.PointsEntry{…RefID: saleID})` where `spend` is what was paid *without* the `points` and
+`voucher` parts. It returns 0 when loyalty is off. On a refund, pass the refunded spend as `PointsRefund.Spend`
+(it takes back that share of the points earned on `OrigRefID`, never below zero).
+
+**After the commit** (these call outside services, so never inside the transaction):
+
+* `rec, err := biz.SendReceipt(ctx, business.ReceiptMessage{StoreID, UserID, CustomerID, RefModule, RefID, RefNo,
+  Total, Link, Auto: true})` sends the bill by WhatsApp/SMS when the business turned on automatic bills and the
+  customer opted in (otherwise `rec.Status == "skipped"`). The till's "Send bill" button uses
+  `POST /stores/:sid/messages/receipt` (client `sendReceipt`), which can also send to a walk-in's phone on request.
+* `e, err := biz.RegisterEInvoice(ctx, storeID, userID, doc)` with the sale's or refund's `module.Document`
+  returns the e-invoice (India IRN + signed QR for B2B; Saudi ZATCA QR for every invoice), or `nil` when none is
+  needed. Print `e.IRN`, `e.AckNo` and `e.SignedQR` as a QR code on the invoice. A GSP refusal is saved as
+  `status: "failed"` (not an error); calling again retries. Reprints use `biz.EInvoiceFor(ctx, q, bid, module, docID)`.
+  Implement the optional `module.DocumentFinder` (`Document(ctx, q, businessID, id)`) so the core can find one
+  document without a date range (the till's "Generate e-invoice" button: `POST /stores/:sid/einvoices`).
+
+**Settings** a module may read: `g, err := biz.Growth(ctx, q, bid)` (or the client's
+`growthSettings`): `Loyalty` (to offer "Pay with points"), `Payments.UPIVPA` / `Payments.Terminal` (to offer QR and
+terminal buttons), `Messaging.AutoReceipt`.
+
+**Apps.** Desktop: `components/TakePayment.tsx` (`<TakePayment method="upi"|"card" amount refModule refId refNo
+onPaid={(intent) => …intentId: intent.id} onClose />`), `lib/hardware/print.ts` (`printReceiptDoc(doc, html,
+{cash})`, `printKitchenDoc(station, doc, html)`, `openDrawer()`; `doc` is a `PrintDoc` from
+`lib/hardware/escpos.ts`, `html` the existing HTML layout used as the fallback), `lib/hardware/display.ts`
+(`showOnCustomerDisplay({storeName, currency, lines, total, message, qr})` when the cart changes, `null` to clear)
+and `lib/hardware/scale.ts` (`watchScale(baudRate, onWeight)`, `deviceConfig().scale.enabled`). Mobile:
+`src/TakePayment.tsx` (same props plus `visible`) and `src/QrView.tsx`.
 
 ## Adding a module (example: `fashion` for clothing stores)
 
@@ -38,7 +85,7 @@ data, and turning it back on brings everything back.
        Limits: []module.Limit{{Key: "fashion.styles", Name: "Styles", Max: map[plans.ID]*int{plans.Free: plans.Ptr(50)}}},
    }
    ```
-   * The ID is lower-case letters and digits. A few IDs are reserved because the core uses them as path segments: `core`, `modules`, `members`, `stores`, `plan`, `public`, `platform`.
+   * The ID is lower-case letters and digits. A few IDs are reserved because the core uses them as path segments: `core`, `modules`, `members`, `stores`, `plan`, `public`, `platform`, `customers`, `suppliers`, `shifts`, `pin`, `audit`, `reports`, `settings`, `vouchers`, `messages`, `einvoices`, `exports`, `payments`.
    * Role IDs must be unique across all modules, and every role must be a relation on `store` in your FGA file. A test checks both.
    * Limit keys start with `<id>.`.
 2. **Migrations** in `migrations/00001_init.sql` (goose, with a Down). Prefix every table with the module ID

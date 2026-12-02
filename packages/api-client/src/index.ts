@@ -6,3 +6,4 @@ export * from "./client";
 export * from "./retail";
 export * from "./restaurant";
 export * from "./money";
+export * from "./qr";

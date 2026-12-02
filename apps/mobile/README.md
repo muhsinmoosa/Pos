@@ -121,6 +121,13 @@ src/
   ui.tsx, theme.ts, format.ts, errors.ts, Prompt.tsx, Scanner.tsx, UpgradeNotice.tsx   shared building blocks
 ```
 
+## Core screens
+
+The "Today" tab is the owner dashboard (managers and owners). Settings → Business opens the core screens under
+`app/core/`: customers (statement, dues, points), suppliers, shift (X/Z, cash in/out with a manager's PIN),
+reports, audit log, vouchers, tax and legal details and the approval PIN. The header shows whether you have a
+shift open. Modules take UPI QR / card terminal payments with `src/TakePayment.tsx`.
+
 ## Modules, tabs and roles
 
 `src/modules/registry.ts` lists the modules (`retail`, `restaurant`, plus `core` for Settings). Each module declares its
