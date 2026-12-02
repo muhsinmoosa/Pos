@@ -250,6 +250,9 @@ func (s *Service) refundTx(ctx context.Context, tx pgx.Tx, userID, storeID, sale
 			return 0, err
 		}
 	}
+	if in.Method == "points" && paidBack > paidPoints {
+		return 0, apperr.Invalidf("method", fmt.Sprintf("only %d was paid with points: give the rest back another way", paidPoints))
+	}
 	use := business.VoucherUse{StoreID: storeID, UserID: userID, RefModule: "retail", RefID: in.ID, RefNo: noteNo}
 	if in.Method == "voucher" && paidBack > 0 {
 		var v business.Voucher
