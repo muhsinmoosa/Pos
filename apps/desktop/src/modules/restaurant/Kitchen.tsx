@@ -7,6 +7,7 @@ import { minutesSince, qty } from "../../lib/format";
 import { readJSON, writeJSON } from "../../lib/storage";
 import { kotLabel, kotTone, NoOutlet, platformName, typeLabel, useBeepOnNew, useNow, useOutlet } from "./common";
 import { useMenu } from "./OrderScreen";
+import { lineDetail } from "./print";
 
 const STATION_KEY = "pos.restaurant.kdsStation";
 
@@ -113,6 +114,7 @@ function Ticket({ k, now, children }: { k: KOT; now: number; children: ReactNode
           <div className="kds-where">{where}</div>
           <div className="muted small">
             KOT #{k.number} · order {k.orderNumber} · {k.station}
+            {k.course > 0 && <span className="badge small">Course {k.course}</span>}
           </div>
         </div>
         <div className="kds-time">
@@ -126,6 +128,8 @@ function Ticket({ k, now, children }: { k: KOT; now: number; children: ReactNode
             <span className="kds-qty">{qty(l.quantity)}</span>
             <span>
               {l.name}
+              {l.seat > 0 && <span className="muted small"> · seat {l.seat}</span>}
+              {lineDetail(l) && <div className="kds-note">{lineDetail(l)}</div>}
               {l.note && <div className="kds-note">» {l.note}</div>}
             </span>
           </li>

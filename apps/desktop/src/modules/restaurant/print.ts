@@ -1,46 +1,28 @@
-import { roundHalfAway, type Business, type RestaurantOrder, type Store } from "@pos/api-client";
+import type { OrderLine, RestaurantInvoice, RestaurantOrder, Store } from "@pos/api-client";
+import { api } from "../../lib/api";
 import { dateTime, money, pct, qty } from "../../lib/format";
-import { escapeHtml as esc, printHtml } from "../../lib/receipt";
+import { printKitchenDoc, printReceiptDoc } from "../../lib/hardware/print";
+import type { PrintDoc } from "../../lib/hardware/escpos";
+import { escapeHtml as esc } from "../../lib/receipt";
 import { orderPlace, payLabel, typeLabel } from "./common";
 
-export interface TaxRow {
-  rateBps: number;
-  taxable: number;
-  tax: number;
+/** A line's options as one text: "Half · Raita, Boiled egg · Fries + Cola". */
+export function lineDetail(l: Pick<OrderLine, "modifiers" | "parts">): string {
+  const parts = [l.modifiers.map((x) => x.name).join(", "), l.parts.map((p) => (p.quantity !== 1 ? `${qty(p.quantity)} × ${p.name}` : p.name)).join(" + ")];
+  return parts.filter(Boolean).join(" · ");
 }
 
-/**
- * GST by rate for a bill: the server's per-line maths (discount % off each line, then tax out of / on top of the
- * discounted amount). The order's own subtotal/discount/tax/total stay the authoritative totals.
- */
-export function taxBreakdown(o: RestaurantOrder, pricesIncludeTax: boolean): TaxRow[] {
-  const by = new Map<number, TaxRow>();
-  for (const l of o.lines) {
-    if (l.voided) continue;
-    const d = roundHalfAway((l.amount * o.discountBps) / 10000);
-    const net = l.amount - d;
-    const tax = pricesIncludeTax
-      ? roundHalfAway((net * l.taxRateBps) / (10000 + l.taxRateBps))
-      : roundHalfAway((net * l.taxRateBps) / 10000);
-    const taxable = pricesIncludeTax ? net - tax : net;
-    const row = by.get(l.taxRateBps) ?? { rateBps: l.taxRateBps, taxable: 0, tax: 0 };
-    row.taxable += taxable;
-    row.tax += tax;
-    by.set(l.taxRateBps, row);
-  }
-  return [...by.values()].sort((a, b) => a.rateBps - b.rateBps);
-}
-
-/** Bill lines: live lines merged by dish, price and note (a dish sent in two KOTs prints once). */
+/** Bill lines: live lines merged by dish, options and price (a dish sent in two KOTs prints once). */
 export function billLines(o: RestaurantOrder) {
-  const out: { name: string; quantity: number; unitPrice: number; amount: number; note: string }[] = [];
+  const out: { name: string; detail: string; quantity: number; unitPrice: number; amount: number }[] = [];
   for (const l of o.lines) {
     if (l.voided) continue;
-    const same = out.find((x) => x.name === l.name && x.unitPrice === l.unitPrice);
+    const detail = lineDetail(l);
+    const same = out.find((x) => x.name === l.name && x.detail === detail && x.unitPrice === l.unitPrice);
     if (same) {
       same.quantity += l.quantity;
       same.amount += l.amount;
-    } else out.push({ name: l.name, quantity: l.quantity, unitPrice: l.unitPrice, amount: l.amount, note: "" });
+    } else out.push({ name: l.name, detail, quantity: l.quantity, unitPrice: l.unitPrice, amount: l.amount });
   }
   return out;
 }
@@ -54,71 +36,125 @@ hr{border:0;border-top:1px dashed #000;margin:6px 0}.big td{font-size:14px;font-
 .q{font-size:16px;font-weight:bold;width:3em}.item{font-size:15px;font-weight:bold}.note{font-style:italic;padding-left:3em}
 .void{text-decoration:line-through}`;
 
-/** 80 mm customer bill: lines, discount, GST by rate, total, payments. */
-export function billHtml(o: RestaurantOrder, store: Store, business: Business | null): string {
-  const cur = business?.currency ?? "INR";
-  const incl = business?.pricesIncludeTax ?? false;
-  const m = (v: number) => esc(money(v, cur));
-  const rows = billLines(o)
-    .map(
-      (l) => `<tr><td colspan="2">${esc(l.name)}</td></tr>
-<tr><td class="muted">${esc(qty(l.quantity))} × ${m(l.unitPrice)}</td><td class="r">${m(l.amount)}</td></tr>`,
-    )
-    .join("");
-  const gst = taxBreakdown(o, incl)
-    .filter((t) => t.rateBps > 0)
-    .map(
-      (t) => `<tr class="muted"><td>GST ${esc(pct(t.rateBps))} on ${m(t.taxable)}</td><td class="r">${m(t.tax)}</td></tr>
-<tr class="muted"><td>&nbsp; CGST ${esc(pct(t.rateBps / 2))} + SGST ${esc(pct(t.rateBps / 2))}</td><td class="r">${m(Math.floor(t.tax / 2))} + ${m(t.tax - Math.floor(t.tax / 2))}</td></tr>`,
-    )
-    .join("");
-  const pays = o.payments.map((p) => `<tr><td>${esc(payLabel[p.method] ?? p.method)}</td><td class="r">${m(p.amount)}</td></tr>`).join("");
-  const when = o.closedAt ?? o.billedAt ?? o.createdAt;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(o.orderNo)}</title><style>${CSS}</style></head><body>
-<h1>${esc(store.name)}</h1>
-${business?.name && business.name !== store.name ? `<div class="c">${esc(business.name)}</div>` : ""}
-${store.address ? `<div class="c muted">${esc(store.address)}</div>` : ""}
-${store.phone ? `<div class="c muted">Tel ${esc(store.phone)}</div>` : ""}
-<hr><table><tr><td>Bill</td><td class="r">${esc(o.orderNo)}</td></tr>
-<tr><td>Date</td><td class="r">${esc(dateTime(when, store.timezone))}</td></tr>
-<tr><td>${esc(typeLabel[o.type])}</td><td class="r">${esc(orderPlace(o))}${o.covers ? ` · ${o.covers} pax` : ""}</td></tr>
-${o.waiterName ? `<tr><td>Served by</td><td class="r">${esc(o.waiterName)}</td></tr>` : ""}</table>
-<hr><table>${rows}</table><hr><table>
-<tr><td>Subtotal</td><td class="r">${m(o.subtotal)}</td></tr>
-${o.discount ? `<tr><td>Discount ${esc(pct(o.discountBps))}</td><td class="r">−${m(o.discount)}</td></tr>` : ""}
-${gst}
-<tr><td>Tax${incl ? " (incl.)" : ""}</td><td class="r">${m(o.tax)}</td></tr>
-<tr class="big"><td>TOTAL</td><td class="r">${m(o.total)}</td></tr></table>
-${pays ? `<hr><table>${pays}${o.change ? `<tr><td>Change</td><td class="r">${m(o.change)}</td></tr>` : ""}</table>` : ""}
-${o.status === "billed" && o.balance > 0 ? `<hr><div class="c">Amount due ${m(o.balance)}</div>` : ""}
-${business?.receiptFooter ? `<hr><div class="c">${esc(business.receiptFooter).replace(/\n/g, "<br>")}</div>` : ""}
-<div class="c muted" style="margin-top:6px">Thank you! Visit again.</div>
-</body></html>`;
+/** Who the bill is from and to: legal name, tax ID, food licence; the buyer's tax ID and place of supply. */
+function parties(inv: RestaurantInvoice, store: Store) {
+  const { order: o, seller } = inv;
+  const head: string[] = [];
+  if (seller.legalName && seller.legalName !== store.name) head.push(seller.legalName);
+  if (seller.address || store.address) head.push(store.address || seller.address);
+  if (store.phone) head.push(`Tel ${store.phone}`);
+  if (seller.taxId) head.push(`${seller.taxIdLabel || "Tax ID"}: ${seller.taxId}`);
+  if (seller.foodLicence) head.push(`Food licence: ${seller.foodLicence}`);
+  const meta: [string, string][] = [
+    [o.invoiceNo ? "Invoice" : "Bill", o.invoiceNo || o.orderNo],
+    ["Order", o.orderNo],
+    ["Date", dateTime(o.closedAt ?? o.billedAt ?? o.createdAt, store.timezone)],
+    [typeLabel[o.type], orderPlace(o) + (o.covers ? ` · ${o.covers} pax` : "")],
+  ];
+  if (o.waiterName) meta.push(["Served by", o.waiterName]);
+  if (o.customer.name) meta.push(["Customer", o.customer.name]);
+  if (o.customer.taxId) meta.push([`Customer ${seller.taxIdLabel || "tax ID"}`, o.customer.taxId]);
+  if (o.customer.region && o.placeOfSupply) meta.push(["Place of supply", o.placeOfSupply]);
+  return { head, meta };
 }
 
-export const printBill = (o: RestaurantOrder, store: Store, business: Business | null) =>
-  printHtml(billHtml(o, store, business), { silent: false });
+/** Totals after the lines: discount, charges, tax by component (as stored on the order), round-off, total. */
+function totals(o: RestaurantOrder, m: (v: number) => string) {
+  const t: { label: string; value: string; bold?: boolean }[] = [{ label: "Subtotal", value: m(o.subtotal) }];
+  if (o.discount) t.push({ label: `Discount ${pct(o.discountBps)}`, value: `-${m(o.discount)}` });
+  for (const c of o.charges) t.push({ label: c.kind === "service" ? `Service charge ${pct(c.rateBps)}` : c.name, value: m(c.taxable) });
+  for (const c of o.taxSummary) if (c.amount) t.push({ label: `${c.name} ${pct(c.rateBps)}`, value: m(c.amount) });
+  if (o.roundOff) t.push({ label: "Round off", value: m(o.roundOff) });
+  t.push({ label: "TOTAL", value: m(o.total), bold: true });
+  return t;
+}
 
-/** One kitchen ticket (one station), big type, notes under each dish. */
-export function kotHtml(o: RestaurantOrder, kot: { id: string; number: number; station: string }, timeZone?: string): string {
+/** The bill as a print document (ESC/POS) and as 80 mm HTML (the fallback). */
+export function billDocs(inv: RestaurantInvoice, store: Store): { doc: PrintDoc; html: string } {
+  const o = inv.order;
+  const cur = inv.seller.currency;
+  const m = (v: number) => money(v, cur);
+  const { head, meta } = parties(inv, store);
+  const lines = billLines(o);
+  const tot = totals(o, m);
+  const pays = o.payments.map((p) => ({ label: payLabel[p.method] ?? p.method, value: m(p.amount) }));
+  if (o.change) pays.push({ label: "Change", value: m(o.change) });
+  if (o.tips) pays.push({ label: "Tips (not in the bill)", value: m(o.tips) });
+  const footer: string[] = [];
+  if (o.status === "billed" && o.balance > 0) footer.push(`Amount due ${m(o.balance)}`);
+  if (o.pointsEarned) footer.push(`You earned ${o.pointsEarned} points`);
+  const e = inv.eInvoice && inv.eInvoice.status === "generated" ? inv.eInvoice : null;
+  if (e?.irn) footer.push(`IRN ${e.irn}`, `Ack ${e.ackNo}`);
+  footer.push("Thank you! Visit again.");
+  const doc: PrintDoc = {
+    title: [store.name],
+    header: head,
+    meta,
+    lines: lines.map((l) => ({ name: l.name, amount: m(l.amount), detail: `${qty(l.quantity)} × ${m(l.unitPrice)}${l.detail ? ` · ${l.detail}` : ""}` })),
+    totals: [...tot, ...pays],
+    footer,
+    qr: e?.signedQr || undefined,
+  };
+  const rows = lines
+    .map(
+      (l) => `<tr><td colspan="2">${esc(l.name)}${l.detail ? `<div class="muted">${esc(l.detail)}</div>` : ""}</td></tr>
+<tr><td class="muted">${esc(qty(l.quantity))} × ${esc(m(l.unitPrice))}</td><td class="r">${esc(m(l.amount))}</td></tr>`,
+    )
+    .join("");
+  const tr = (r: { label: string; value: string; bold?: boolean }) =>
+    `<tr${r.bold ? ' class="big"' : ""}><td>${esc(r.label)}</td><td class="r">${esc(r.value)}</td></tr>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(o.invoiceNo || o.orderNo)}</title><style>${CSS}</style></head><body>
+<h1>${esc(store.name)}</h1>
+${head.map((h) => `<div class="c muted">${esc(h)}</div>`).join("")}
+<hr><table>${meta.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${esc(v)}</td></tr>`).join("")}</table>
+<hr><table>${rows}</table><hr><table>${tot.map(tr).join("")}</table>
+${pays.length ? `<hr><table>${pays.map(tr).join("")}</table>` : ""}
+<hr>${footer.map((f) => `<div class="c muted">${esc(f)}</div>`).join("")}
+</body></html>`;
+  return { doc, html };
+}
+
+/** Prints an order's bill with the seller's details (fetched); cash opens the drawer. */
+export async function printBill(o: RestaurantOrder, store: Store, opts?: { cash?: boolean }) {
+  const inv = await api.restaurant.invoice(o.storeId, o.id);
+  const { doc, html } = billDocs(inv, store);
+  await printReceiptDoc(doc, html, opts);
+}
+
+/** One kitchen ticket (one station), big type, options and notes under each dish. */
+export function kotDocs(o: RestaurantOrder, kot: { id: string; number: number; station: string }, timeZone?: string) {
   const lines = o.lines.filter((l) => l.kotId === kot.id);
+  const course = lines.find((l) => l.course > 0)?.course ?? 0;
+  const sub = `${o.orderNo} · ${typeLabel[o.type]}${o.covers ? ` · ${o.covers} pax` : ""}${course ? ` · Course ${course}` : ""}`;
+  const when = `${dateTime(new Date().toISOString(), timeZone)}${o.waiterName ? ` · ${o.waiterName}` : ""}`;
+  const extra = (l: OrderLine) => [lineDetail(l), l.seat ? `Seat ${l.seat}` : "", l.note ? `» ${l.note}` : ""].filter(Boolean).join(" · ");
+  const doc: PrintDoc = {
+    title: [`KOT #${kot.number} ${kot.station.toUpperCase()}`, orderPlace(o)],
+    header: [sub, when],
+    lines: lines.map((l) => ({ name: `${qty(l.quantity)} x ${l.name}${l.voided ? " (VOID)" : ""}`, detail: extra(l) || undefined, big: true })),
+    footer: o.note ? [`Note: ${o.note}`] : [],
+  };
   const rows = lines
     .map(
       (l) => `<tr class="${l.voided ? "void" : ""}"><td class="q">${esc(qty(l.quantity))}</td><td class="item">${esc(l.name)}</td></tr>
-${l.note ? `<tr><td></td><td class="note">» ${esc(l.note)}</td></tr>` : ""}`,
+${extra(l) ? `<tr><td></td><td class="note">${esc(extra(l))}</td></tr>` : ""}`,
     )
     .join("");
-  return `<!doctype html><html><head><meta charset="utf-8"><title>KOT ${kot.number}</title><style>${CSS}</style></head><body>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>KOT ${kot.number}</title><style>${CSS}</style></head><body>
 <h1>KOT #${kot.number} · ${esc(kot.station.toUpperCase())}</h1>
 <h2>${esc(orderPlace(o))}</h2>
-<div class="c">${esc(o.orderNo)} · ${esc(typeLabel[o.type])}${o.covers ? ` · ${o.covers} pax` : ""}</div>
-<div class="c muted">${esc(dateTime(new Date().toISOString(), timeZone))}${o.waiterName ? ` · ${esc(o.waiterName)}` : ""}</div>
+<div class="c">${esc(sub)}</div>
+<div class="c muted">${esc(when)}</div>
 <hr><table>${rows}</table><hr>
 ${o.note ? `<div>Note: ${esc(o.note)}</div>` : ""}
 </body></html>`;
+  return { doc, html };
 }
 
-/** Prints the given tickets of an order, one slip per station ticket. */
+/** Prints the given tickets of an order, each on its station's printer. */
 export async function printKOTs(o: RestaurantOrder, kots: { id: string; number: number; station: string }[], timeZone?: string) {
-  for (const k of kots) await printHtml(kotHtml(o, k, timeZone));
+  for (const k of kots) {
+    const { doc, html } = kotDocs(o, k, timeZone);
+    await printKitchenDoc(k.station, doc, html);
+  }
 }

@@ -6,6 +6,7 @@ import { OnlineOrdersPage } from "./OnlineOrders";
 import { OnlineSettingsPage } from "./OnlineSettings";
 import { OrderScreenPage } from "./OrderScreen";
 import { OrdersPage } from "./Orders";
+import { RestaurantOutboxStatus, restaurantOutboxWarning } from "./outbox";
 import { PurchasingPage } from "./Purchasing";
 import { RestaurantReportsPage } from "./Reports";
 import { ReservationsPage } from "./Reservations";
@@ -34,6 +35,8 @@ export const restaurantModule: AppModule = {
     { path: "restaurant/settings", element: <RestaurantSettingsPage />, nav: { label: "Outlet settings", icon: "⚙️" } },
     { path: "restaurant/online-settings", element: <OnlineSettingsPage />, nav: { label: "Online settings", icon: "🔌" } },
   ],
+  TopbarStatus: RestaurantOutboxStatus,
+  signOutWarning: restaurantOutboxWarning,
   onboarding: {
     title: "Restaurant / Hotel",
     icon: "🍛",

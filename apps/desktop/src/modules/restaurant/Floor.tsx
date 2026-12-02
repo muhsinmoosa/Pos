@@ -4,9 +4,10 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Modal } from "../../components/Modal";
 import { ErrorBanner, isApiStatus } from "../../components/Notices";
-import { api, uuid } from "../../lib/api";
+import { api, errorMessage, uuid } from "../../lib/api";
 import { minutesSince } from "../../lib/format";
 import { NoOutlet, orderPlace, OrderStatusBadge, typeLabel, useNow, useOutlet } from "./common";
+import { isOffline, restaurantOutbox } from "./outbox";
 
 /** Tables by area with their running orders; takeaway and delivery orders under them. */
 export function FloorPage() {
@@ -91,6 +92,8 @@ export function FloorPage() {
                         {o.status === "billed" && <span className="badge warn small">Billed</span>}
                         {o.unsent > 0 && <span className="badge danger small">{o.unsent} unsent</span>}
                         {o.readyKots > 0 && <span className="badge ok small">{o.readyKots} ready</span>}
+                        {o.guestLines > 0 && <span className="badge warn small">{o.guestLines} guest order</span>}
+                        {o.checks > 0 && <span className="badge small">{o.checks} split check{o.checks === 1 ? "" : "s"}</span>}
                       </div>
                     </>
                   ) : (
@@ -146,18 +149,27 @@ function NewOrderModal({ sid, init, title, onClose }: { sid: string; init: Resta
   const n = Number(covers || 0);
   const ok = Number.isInteger(n) && n >= 0 && n <= 200 && (init.type !== "delivery" || address.trim());
   const create = useMutation({
-    mutationFn: () =>
-      api.restaurant.createOrder(sid, {
+    mutationFn: async () => {
+      const input = {
         ...init,
         id,
         covers: dineIn ? n : undefined,
         customer: dineIn ? undefined : { name: name.trim(), phone: phone.trim(), address: address.trim() },
         note: note.trim() || undefined,
-      }),
+      };
+      try {
+        return await api.restaurant.createOrder(sid, input);
+      } catch (e) {
+        if (!isOffline(e)) throw e;
+        // Offline: the order opens here and reaches the server when the connection is back (same id, idempotent).
+        restaurantOutbox.enqueue(sid, { kind: "create", order: input }, errorMessage(e));
+        return null;
+      }
+    },
     onSuccess: (o) => {
       void qc.invalidateQueries({ queryKey: ["restaurant", "floor", sid] });
-      qc.setQueryData(["restaurant", "order", sid, o.id], o);
-      nav(`/restaurant/order/${o.id}`);
+      if (o) qc.setQueryData(["restaurant", "order", sid, o.id], o);
+      nav(`/restaurant/order/${id}`);
     },
     onError: () => void qc.invalidateQueries({ queryKey: ["restaurant", "floor", sid] }),
   });
