@@ -1,17 +1,20 @@
 // Tables: the waiter's main screen. Every table by area with its running order (free / running / billed), pull to
-// refresh and a refresh every 10 s. Tap a free table → guests → new order; a busy one → its order.
+// refresh and a refresh every 10 s. Tap a free table → guests → new order; a busy one → its order. Badges for unsent
+// items, ready tickets, guest (QR) orders and split checks. Orders opened offline queue in ../outbox.ts.
 // Tablets: the floor on the left, the selected order on the right.
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { router } from "expo-router";
+import * as Crypto from "expo-crypto";
 import { ApiError, type FloorTable } from "@pos/api-client";
 import { api } from "../../../api";
 import { useStore } from "../../../session";
-import { errorMessage, showError } from "../../../errors";
+import { errorMessage, isTransient, showError } from "../../../errors";
 import { formatMoney } from "../../../format";
 import { Badge, Button, Center, Empty, H2, Loading, Muted, Row, s } from "../../../ui";
 import { colors, radius, space } from "../../../theme";
-import { CoversPicker, CustomerSheet } from "../components";
+import { CoversPicker, CustomerSheet, OutboxNotice } from "../components";
+import { enqueue, onRestaurantSynced, startRestaurantOutbox, useRestaurantOutbox } from "../outbox";
 import { OrderView } from "../OrderView";
 import { ageLabel, minutesSince, useNow, usePolling } from "../util";
 
@@ -48,22 +51,40 @@ export function TablesScreen() {
     }
   }, [sid]);
   const refresh = usePolling(load, 10000);
+  useEffect(() => startRestaurantOutbox(), []);
+  // Tables with an order opened offline (the server doesn't know yet): table id → order id.
+  const outbox = useRestaurantOutbox(sid);
+  const offlineOrders = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const e of outbox) if (e.action.kind === "createOrder" && e.action.order.tableId) out.set(e.action.order.tableId, e.action.order.id);
+    return out;
+  }, [outbox]);
+  // Queued actions reached the server: the floor changed.
+  useEffect(() => onRestaurantSynced(() => refresh()), [refresh]);
 
   const openOrder = (id: string) => {
     if (twoPane) setSelected(id);
     else router.push(`/restaurant-order/${id}`);
   };
 
-  const create = async (input: Parameters<typeof api.restaurant.createOrder>[1]) => {
+  const create = async (input: Parameters<typeof api.restaurant.createOrder>[1], table: FloorTable["table"] | null = null) => {
     setCreating(true);
+    // A client id: sending it again (a retry, or the offline queue) returns the same order.
+    const order = { ...input, id: Crypto.randomUUID() };
     try {
-      const o = await api.restaurant.createOrder(sid, input);
+      const o = await api.restaurant.createOrder(sid, order);
       setCoversFor(null);
       setCustomerFor(null);
       load();
       openOrder(o.id);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
+      if (isTransient(e)) {
+        // Offline: open it on the device; it is created when the queue reaches the server.
+        await enqueue(sid, { kind: "createOrder", order, table });
+        setCoversFor(null);
+        setCustomerFor(null);
+        openOrder(order.id);
+      } else if (e instanceof ApiError && e.status === 409) {
         setCoversFor(null);
         Alert.alert("Table taken", "Someone just opened an order on this table.");
         load();
@@ -96,12 +117,13 @@ export function TablesScreen() {
   const tile = (t: FloorTable) => {
     const o = t.order;
     const k = o ? (o.status === "billed" ? tone.billed : tone.open) : tone.free;
-    const isSel = o && o.id === selected;
+    const offline = !o ? offlineOrders.get(t.table.id) : undefined;
+    const isSel = (o && o.id === selected) || (offline && offline === selected);
     return (
       <Pressable
         key={t.table.id}
         accessibilityLabel={`${t.table.name}, ${k.label}`}
-        onPress={() => (o ? openOrder(o.id) : setCoversFor(t.table))}
+        onPress={() => (o ? openOrder(o.id) : offline ? openOrder(offline) : setCoversFor(t.table))}
         style={({ pressed }) => [
           st.tile,
           { width: tileW, backgroundColor: k.bg, borderColor: isSel ? colors.primary : k.border },
@@ -126,8 +148,14 @@ export function TablesScreen() {
               {o.status === "billed" ? <Badge text="Billed" /> : null}
               {o.unsent ? <Badge text={`${o.unsent} to send`} tone="warning" /> : null}
               {o.readyKots ? <Badge text={`${o.readyKots} ready`} tone="success" /> : null}
+              {o.guestLines > 0 ? <Badge text="Guest order" tone="danger" /> : null}
+              {o.checks ? <Badge text={`${o.checks} check${o.checks === 1 ? "" : "s"}`} /> : null}
             </View>
           </>
+        ) : offline ? (
+          <View style={st.badges}>
+            <Badge text="Not synced" tone="warning" />
+          </View>
         ) : (
           <Text style={{ color: k.fg, fontWeight: "600", marginTop: space.sm }}>Free</Text>
         )}
@@ -154,6 +182,7 @@ export function TablesScreen() {
         <Button title="+ Takeaway" variant="secondary" onPress={() => setCustomerFor("takeaway")} style={{ flex: 1 }} />
         <Button title="+ Delivery" variant="secondary" onPress={() => setCustomerFor("delivery")} style={{ flex: 1 }} />
       </Row>
+      <OutboxNotice storeId={sid} />
       {floor ? (
         <Muted>
           {counts.free} free · {counts.open} running · {counts.billed} billed
@@ -185,6 +214,7 @@ export function TablesScreen() {
                 refresh();
               }}
               onChanged={() => refresh()}
+              onOpenOrder={setSelected}
             />
           ) : (
             <Center>
@@ -193,7 +223,7 @@ export function TablesScreen() {
           )}
         </View>
       ) : null}
-      <CoversPicker table={coversFor} busy={creating} onClose={() => setCoversFor(null)} onPick={(covers) => coversFor && create({ type: "dine_in", tableId: coversFor.id, covers })} />
+      <CoversPicker table={coversFor} busy={creating} onClose={() => setCoversFor(null)} onPick={(covers) => coversFor && create({ type: "dine_in", tableId: coversFor.id, covers }, coversFor)} />
       <CustomerSheet
         type={customerFor}
         busy={creating}

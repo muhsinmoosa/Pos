@@ -1,9 +1,11 @@
 // Stock (managers): ingredient stock at this outlet (low filter, adjust: purchase / count / waste / correction,
-// reorder level, recent movements) and dish availability switches (the menu itself is edited on the desktop app).
+// reorder level, recent movements), dish availability switches (the menu itself is edited on the desktop app),
+// wastage (an ingredient or a dish, with a reason; today's list) and the day-end count (stock becomes what was
+// counted; the variance is shown). Purchasing is desktop-only.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, Switch, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { IngredientMovement, MenuItem, StockLine, StockReason } from "@pos/api-client";
+import type { IngredientMovement, MenuItem, StockCount, StockLine, StockReason, WastageReport, WasteReason } from "@pos/api-client";
 import { api } from "../../../api";
 import { useStore } from "../../../session";
 import { errorMessage, showError } from "../../../errors";
@@ -28,9 +30,12 @@ const movementLabel: Record<IngredientMovement["reason"], string> = {
   correction: "Correction",
   kot: "Used (KOT)",
   kot_cancelled: "Returned (cancelled KOT)",
+  production: "Made (prep)",
+  production_use: "Used in prep",
 };
 
-type Section = "ingredients" | "dishes";
+type Section = "ingredients" | "dishes" | "wastage" | "count";
+const SECTIONS: Section[] = ["ingredients", "dishes", "wastage", "count"];
 
 export function StockScreen() {
   const { store } = useStore();
@@ -39,9 +44,22 @@ export function StockScreen() {
   return (
     <View style={s.screen}>
       <View style={{ padding: space.md, paddingBottom: 0 }}>
-        <Chips options={["ingredients", "dishes"] as const} value={tab} onChange={setTab} labels={{ ingredients: "Ingredients", dishes: "Dishes" }} />
+        <Chips
+          options={SECTIONS}
+          value={tab}
+          onChange={setTab}
+          labels={{ ingredients: "Ingredients", dishes: "Dishes", wastage: "Wastage", count: "Day-end count" }}
+        />
       </View>
-      {tab === "ingredients" ? <Ingredients sid={sid} /> : <Dishes sid={sid} businessId={store.businessId} />}
+      {tab === "ingredients" ? (
+        <Ingredients sid={sid} />
+      ) : tab === "dishes" ? (
+        <Dishes sid={sid} businessId={store.businessId} />
+      ) : tab === "wastage" ? (
+        <Wastage sid={sid} businessId={store.businessId} />
+      ) : (
+        <Count sid={sid} />
+      )}
     </View>
   );
 }
@@ -314,6 +332,267 @@ function Dishes({ sid, businessId }: { sid: string; businessId: string }) {
                 disabled={saving === item.id}
                 onValueChange={(v) => toggle(item, v)}
                 trackColor={{ true: colors.primary }}
+              />
+            </Row>
+          </View>
+        );
+      }}
+    />
+  );
+}
+
+const WASTE_REASONS: WasteReason[] = ["spoiled", "expired", "overcooked", "dropped", "returned", "staff_meal", "other"];
+const wasteLabel: Record<WasteReason, string> = {
+  spoiled: "Spoiled",
+  expired: "Expired",
+  overcooked: "Overcooked",
+  dropped: "Dropped",
+  returned: "Returned",
+  staff_meal: "Staff meal",
+  other: "Other",
+};
+
+/** Write off an ingredient or a dish (its recipe), with a reason; today's wastage below. */
+function Wastage({ sid, businessId }: { sid: string; businessId: string }) {
+  const { currency } = useStore();
+  const [kind, setKind] = useState<"ingredient" | "dish">("ingredient");
+  const [stock, setStock] = useState<StockLine[]>([]);
+  const [dishes, setDishes] = useState<MenuItem[]>([]);
+  const [q, setQ] = useState("");
+  const [picked, setPicked] = useState<{ id: string; name: string; unit: string } | null>(null);
+  const [qty, setQty] = useState("");
+  const [reason, setReason] = useState<WasteReason>("spoiled");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<WastageReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [st, menu, rep] = await Promise.all([api.restaurant.stock(sid), loadMenu(sid, businessId), api.restaurant.wastageReport(sid)]);
+      setStock(st);
+      setDishes(menu.items);
+      setReport(rep);
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [sid, businessId]);
+  usePolling(load, 60000);
+
+  const matches = useMemo(() => {
+    const n = q.trim().toLowerCase();
+    if (!n) return [];
+    const all =
+      kind === "ingredient"
+        ? stock.map((l) => ({ id: l.ingredient.id, name: l.ingredient.name, unit: l.ingredient.unit as string }))
+        : dishes.map((d) => ({ id: d.id, name: d.name, unit: "portions" }));
+    return all.filter((x) => x.name.toLowerCase().includes(n)).slice(0, 8);
+  }, [q, kind, stock, dishes]);
+
+  const n = parseQty(qty);
+  const valid = !!picked && Number.isFinite(n) && n > 0;
+
+  const save = async () => {
+    if (!picked) return;
+    setBusy(true);
+    try {
+      await api.restaurant.waste(sid, {
+        ...(kind === "ingredient" ? { ingredientId: picked.id } : { itemId: picked.id }),
+        quantity: n,
+        reason,
+        ...(note.trim() ? { note: note.trim() } : {}),
+      });
+      setPicked(null);
+      setQ("");
+      setQty("");
+      setNote("");
+      load();
+    } catch (e) {
+      showError(e, "Could not save");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+      <Chips
+        options={["ingredient", "dish"] as const}
+        value={kind}
+        onChange={(k) => {
+          setKind(k);
+          setPicked(null);
+          setQ("");
+        }}
+        labels={{ ingredient: "Ingredient", dish: "Dish" }}
+      />
+      {picked ? (
+        <Row style={{ justifyContent: "space-between" }}>
+          <Text style={[s.body, { fontWeight: "700", flex: 1 }]}>{picked.name}</Text>
+          <Button title="Change" variant="ghost" onPress={() => setPicked(null)} />
+        </Row>
+      ) : (
+        <>
+          <TextInput
+            value={q}
+            onChangeText={setQ}
+            placeholder={kind === "ingredient" ? "Search ingredients" : "Search dishes"}
+            placeholderTextColor={colors.muted}
+            style={s.input}
+          />
+          {matches.map((x) => (
+            <Button key={x.id} title={x.name} variant="secondary" onPress={() => setPicked(x)} />
+          ))}
+        </>
+      )}
+      <Field label={`Quantity (${picked?.unit ?? (kind === "dish" ? "portions" : "unit")})`} value={qty} onChangeText={setQty} keyboardType="decimal-pad" />
+      <Text style={s.label}>Reason</Text>
+      <Chips options={WASTE_REASONS} value={reason} onChange={setReason} labels={wasteLabel} />
+      <Field label="Note (optional)" value={note} onChangeText={setNote} />
+      <Button big title="Write off" disabled={!valid} loading={busy} onPress={save} />
+      {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
+      {report ? (
+        <View style={{ gap: space.xs }}>
+          <Row style={{ justifyContent: "space-between" }}>
+            <H2>Today</H2>
+            <Text style={[s.body, { fontWeight: "700" }]}>{formatMoney(report.cost, currency)}</Text>
+          </Row>
+          {report.entries.length === 0 ? <Muted>Nothing wasted today.</Muted> : null}
+          {report.entries.map((w) => (
+            <Row key={w.id} style={{ justifyContent: "space-between" }}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.body}>
+                  {formatQty(w.quantity)} × {w.name}
+                </Text>
+                <Muted>
+                  {wasteLabel[w.reason] ?? w.reason}
+                  {w.note ? ` · ${w.note}` : ""} · {formatDateTime(w.createdAt)}
+                </Muted>
+              </View>
+              <Text style={s.body}>{formatMoney(w.cost, currency)}</Text>
+            </Row>
+          ))}
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+/** Day-end count: type what is on the shelf; stock becomes that and the variance is shown. Blank = not counted. */
+function Count({ sid }: { sid: string }) {
+  const { currency } = useStore();
+  const [lines, setLines] = useState<StockLine[] | null>(null);
+  const [counted, setCounted] = useState<Record<string, string>>({});
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<StockCount | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setLines(await api.restaurant.stock(sid));
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [sid]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const entered = Object.entries(counted)
+    .filter(([, t]) => t.trim() !== "")
+    .map(([ingredientId, t]) => ({ ingredientId, counted: parseQty(t) }));
+  const bad = entered.some((x) => !Number.isFinite(x.counted) || x.counted < 0);
+  const shown = (lines ?? []).filter((l) => !q.trim() || l.ingredient.name.toLowerCase().includes(q.trim().toLowerCase()));
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      setResult(await api.restaurant.countStock(sid, { lines: entered }));
+      setCounted({});
+      load();
+    } catch (e) {
+      showError(e, "Could not save the count");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (result)
+    return (
+      <ScrollView contentContainerStyle={s.content}>
+        <Row style={{ justifyContent: "space-between" }}>
+          <H2>Count saved</H2>
+          <Text style={[s.body, { fontWeight: "700" }, result.varianceCost < 0 && { color: colors.danger }]}>
+            {formatMoney(result.varianceCost, currency)}
+          </Text>
+        </Row>
+        <Muted>Variance = counted − expected. Stock is now what was counted.</Muted>
+        {result.lines.map((l) => (
+          <Row key={l.ingredientId} style={{ justifyContent: "space-between" }}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.body}>{l.name}</Text>
+              <Muted>
+                Expected {formatQty(l.expected, l.unit)} · counted {formatQty(l.counted, l.unit)}
+              </Muted>
+            </View>
+            <View style={{ alignItems: "flex-end" }}>
+              <Text style={[s.body, { color: l.variance < 0 ? colors.danger : l.variance > 0 ? colors.success : colors.text }]}>
+                {l.variance > 0 ? "+" : ""}
+                {formatQty(l.variance, l.unit)}
+              </Text>
+              <Muted>{formatMoney(l.varianceCost, currency)}</Muted>
+            </View>
+          </Row>
+        ))}
+        <Button title="New count" variant="secondary" onPress={() => setResult(null)} />
+      </ScrollView>
+    );
+
+  return (
+    <FlatList
+      data={shown}
+      keyExtractor={(l) => l.ingredient.id}
+      keyboardShouldPersistTaps="handled"
+      ListHeaderComponent={
+        <View style={{ padding: space.md, gap: space.sm }}>
+          <Muted>Enter what you counted. Leave blank what you didn't count.</Muted>
+          <TextInput value={q} onChangeText={setQ} placeholder="Search ingredients" placeholderTextColor={colors.muted} style={s.input} />
+          {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
+          <Button
+            big
+            title={entered.length ? `Save count (${entered.length})` : "Save count"}
+            disabled={!entered.length || bad}
+            loading={busy}
+            onPress={submit}
+          />
+          {bad ? <Text style={{ color: colors.danger }}>Fix the quantities marked in red.</Text> : null}
+        </View>
+      }
+      ListEmptyComponent={lines ? <Empty text="No ingredients yet." /> : undefined}
+      renderItem={({ item: l }) => {
+        const t = counted[l.ingredient.id] ?? "";
+        const v = parseQty(t);
+        const invalid = t.trim() !== "" && (!Number.isFinite(v) || v < 0);
+        return (
+          <View style={s.listItem}>
+            <Row>
+              <View style={{ flex: 1 }}>
+                <Text style={s.body}>{l.ingredient.name}</Text>
+                <Muted>
+                  Expected {formatQty(l.quantity, l.ingredient.unit)}
+                  {t.trim() && !invalid ? ` · variance ${formatQty(v - l.quantity, l.ingredient.unit)}` : ""}
+                </Muted>
+              </View>
+              <TextInput
+                value={t}
+                onChangeText={(x) => setCounted((cur) => ({ ...cur, [l.ingredient.id]: x }))}
+                keyboardType="decimal-pad"
+                placeholder={l.ingredient.unit}
+                placeholderTextColor={colors.muted}
+                style={[s.input, { width: 110, textAlign: "right" }, invalid && { borderColor: colors.danger }]}
               />
             </Row>
           </View>

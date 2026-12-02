@@ -1,5 +1,6 @@
 // Kitchen display: active KOTs oldest first, filtered by station, with an age timer (amber after 10 min, red after
-// 20). Big Start / Ready buttons. Refreshes every 5 s, keeps the screen awake and vibrates on new tickets.
+// 20). Tickets show their course, and each line its options, combo parts and seat. Big Start / Ready buttons.
+// Refreshes every 5 s, keeps the screen awake and vibrates on new tickets.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, RefreshControl, StyleSheet, Text, useWindowDimensions, Vibration, View } from "react-native";
 import { useKeepAwake } from "expo-keep-awake";
@@ -98,6 +99,7 @@ export function KitchenScreen() {
           <Muted>
             KOT {k.number} · order #{k.orderNumber} · {k.station}
           </Muted>
+          {k.course ? <Badge text={`Course ${k.course}`} tone="warning" /> : null}
           <Badge text={kotStatusLabel[k.status]} tone={kotTone(k.status)} />
         </Row>
         <View style={{ gap: 4, marginVertical: space.sm }}>
@@ -105,7 +107,14 @@ export function KitchenScreen() {
             <View key={i}>
               <Text style={[st.line, l.voided && { textDecorationLine: "line-through", color: colors.muted }]}>
                 {formatQty(l.quantity)} × {l.name}
+                {l.seat > 0 ? <Text style={st.seat}>  · seat {l.seat}</Text> : null}
               </Text>
+              {l.modifiers.length ? <Text style={st.sub}>+ {l.modifiers.map((x) => x.name).join(", ")}</Text> : null}
+              {l.parts.map((p, j) => (
+                <Text key={j} style={st.sub}>
+                  · {formatQty(p.quantity)} × {p.name}
+                </Text>
+              ))}
               {l.note ? <Text style={st.note}>→ {l.note}</Text> : null}
             </View>
           ))}
@@ -168,4 +177,6 @@ const st = StyleSheet.create({
   age: { fontSize: 18, fontWeight: "700", color: colors.muted },
   line: { fontSize: 20, fontWeight: "600", color: colors.text },
   note: { fontSize: 17, color: colors.warning, fontWeight: "600", marginLeft: space.md },
+  sub: { fontSize: 17, color: colors.text, marginLeft: space.md },
+  seat: { fontSize: 17, fontWeight: "500", color: colors.muted },
 });

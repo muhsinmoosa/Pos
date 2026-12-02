@@ -135,7 +135,7 @@ export function OrdersScreen() {
       <View style={{ width: Math.min(440, width * 0.4), borderRightWidth: StyleSheet.hairlineWidth, borderColor: colors.border }}>{list}</View>
       <View style={{ flex: 1 }}>
         {selected ? (
-          <OrderView key={selected} orderId={selected} onClosed={() => (setSelected(null), refresh())} />
+          <OrderView key={selected} orderId={selected} onClosed={() => (setSelected(null), refresh())} onOpenOrder={setSelected} />
         ) : (
           <Center>
             <Muted>Choose an order.</Muted>
