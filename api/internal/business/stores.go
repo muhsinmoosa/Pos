@@ -22,6 +22,11 @@ type Store struct {
 	Address    string `json:"address"`
 	Phone      string `json:"phone"`
 	Timezone   string `json:"timezone"`
+	// A location's own tax registration (one GSTIN per state), region and food licence; blank = the business's.
+	Region       string `json:"region"`
+	TaxID        string `json:"taxId"`
+	FoodLicence  string `json:"foodLicence"`
+	RequireShift bool   `json:"requireShift"` // tills here must open a shift before taking money
 	// Role is the caller's main role here: their business role (owner/admin) if any, else a store role.
 	Role string `json:"role"`
 	// Roles are the caller's store roles here (manager, cashier, receptionist…), on top of any business role.
@@ -31,6 +36,7 @@ type Store struct {
 
 // The caller's roles in a store ($1 = user): business owner/admin, and store roles.
 const storeSelect = `SELECT s.id, s.business_id, s.name, s.code, s.address, s.phone, s.timezone, s.created_at,
+	s.region, s.tax_id, s.food_licence, s.require_shift,
 	COALESCE(bm.role, ''),
 	ARRAY(SELECT sm.role FROM store_members sm WHERE sm.store_id = s.id AND sm.user_id = $1 ORDER BY sm.role = 'manager' DESC, sm.role)
 	FROM stores s
@@ -40,7 +46,8 @@ const isStaff = `EXISTS (SELECT 1 FROM store_members sm WHERE sm.store_id = s.id
 
 func scanStore(row pgx.Row) (Store, error) {
 	var st Store
-	err := row.Scan(&st.ID, &st.BusinessID, &st.Name, &st.Code, &st.Address, &st.Phone, &st.Timezone, &st.CreatedAt, &st.Role, &st.Roles)
+	err := row.Scan(&st.ID, &st.BusinessID, &st.Name, &st.Code, &st.Address, &st.Phone, &st.Timezone, &st.CreatedAt,
+		&st.Region, &st.TaxID, &st.FoodLicence, &st.RequireShift, &st.Role, &st.Roles)
 	if st.Role == "" && len(st.Roles) > 0 {
 		st.Role = st.Roles[0]
 	}
@@ -61,11 +68,15 @@ func scanStores(rows pgx.Rows) ([]Store, error) {
 }
 
 type StoreInput struct {
-	Name     string `json:"name"`
-	Code     string `json:"code"`
-	Address  string `json:"address"`
-	Phone    string `json:"phone"`
-	Timezone string `json:"timezone"`
+	Name         string `json:"name"`
+	Code         string `json:"code"`
+	Address      string `json:"address"`
+	Phone        string `json:"phone"`
+	Timezone     string `json:"timezone"`
+	Region       string `json:"region"`
+	TaxID        string `json:"taxId"`
+	FoodLicence  string `json:"foodLicence"`
+	RequireShift bool   `json:"requireShift"`
 }
 
 var codeRe = regexp.MustCompile(`^[A-Z0-9]{1,8}$`)
@@ -83,6 +94,12 @@ func (in *StoreInput) clean() error {
 	in.Phone = strings.TrimSpace(in.Phone)
 	if utf8.RuneCountInString(in.Address) > 300 || utf8.RuneCountInString(in.Phone) > 40 {
 		return apperr.Invalidf("address", "too long")
+	}
+	in.Region = strings.TrimSpace(in.Region)
+	in.TaxID = strings.ToUpper(strings.TrimSpace(in.TaxID))
+	in.FoodLicence = strings.TrimSpace(in.FoodLicence)
+	if len(in.Region) > 20 || len(in.TaxID) > 40 || len(in.FoodLicence) > 40 {
+		return apperr.Invalidf("taxId", "too long")
 	}
 	in.Timezone, err = validTimezone(in.Timezone)
 	return err
@@ -138,8 +155,9 @@ func (s *Service) CreateStore(ctx context.Context, userID, businessID string, in
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO stores (business_id, name, code, address, phone, timezone)
-			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, businessID, in.Name, in.Code, in.Address, in.Phone, in.Timezone).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO stores (business_id, name, code, address, phone, timezone, region, tax_id, food_licence, require_shift)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`, businessID, in.Name, in.Code, in.Address, in.Phone, in.Timezone,
+			in.Region, in.TaxID, in.FoodLicence, in.RequireShift).Scan(&id)
 		if _, ok := apperr.UniqueViolation(err); ok {
 			return &apperr.Conflict{Field: "code", Message: "another store already uses this code"}
 		}
@@ -178,8 +196,9 @@ func (s *Service) UpdateStore(ctx context.Context, userID, id string, in StoreIn
 	if err := in.clean(); err != nil {
 		return Store{}, err
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE stores SET name = $2, code = $3, address = $4, phone = $5, timezone = $6, updated_at = now()
-		WHERE id = $1`, id, in.Name, in.Code, in.Address, in.Phone, in.Timezone)
+	_, err := s.pool.Exec(ctx, `UPDATE stores SET name = $2, code = $3, address = $4, phone = $5, timezone = $6,
+		region = $7, tax_id = $8, food_licence = $9, require_shift = $10, updated_at = now()
+		WHERE id = $1`, id, in.Name, in.Code, in.Address, in.Phone, in.Timezone, in.Region, in.TaxID, in.FoodLicence, in.RequireShift)
 	if _, ok := apperr.UniqueViolation(err); ok {
 		return Store{}, &apperr.Conflict{Field: "code", Message: "another store already uses this code"}
 	}

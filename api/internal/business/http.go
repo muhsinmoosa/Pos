@@ -10,6 +10,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/module"
+	"github.com/muhsinmoosa/pos/api/internal/tax"
 )
 
 type Handlers struct {
@@ -22,6 +23,7 @@ func NewHandlers(svc *Service, a authz.Checker) *Handlers { return &Handlers{svc
 func (h *Handlers) RegisterPublic(r gin.IRoutes) {
 	reg := h.svc.Registry()
 	r.GET("/public/plans", func(c *gin.Context) { c.JSON(http.StatusOK, reg.Plans()) })
+	r.GET("/public/tax-presets", func(c *gin.Context) { c.JSON(http.StatusOK, tax.Presets()) })
 	// Every module this API offers, with its roles and limits, plus the core's (id "core").
 	r.GET("/public/modules", func(c *gin.Context) {
 		core := module.Info{ID: "core", Name: "Core", Description: "Businesses, locations and staff",
@@ -44,6 +46,7 @@ func Paging(c *gin.Context) (int, int) {
 }
 
 func (h *Handlers) RegisterAuthed(r gin.IRoutes) {
+	h.registerCommerce(r)
 	r.GET("/me", func(c *gin.Context) {
 		u := auth.UserFrom(c)
 		ctx := c.Request.Context()

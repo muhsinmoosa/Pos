@@ -1,0 +1,78 @@
+# Roadmap: gaps against market POS/ERP
+
+_Written 3 Dec 2026. Compared against Petpooja, Restroworks (Posist), Toast, Square, Lightspeed (restaurants) and
+Gofrugal, Marg, Zoho POS, Shopify POS, LS Retail (shops). GST thresholds come from secondary sources: check them on
+gst.gov.in before building to them._
+
+**T** = table stakes (we lose deals without it), **C** = common, **D** = differentiator.
+
+## What we have
+
+* **Core:** sign-in, businesses, outlets, staff with several roles each, Free/Pro limits, one tax rate per item
+  (inclusive or exclusive), daily report per module.
+* **Retail:** products (one barcode, unit, cost, tax), stock per store with a movement log, offline idempotent
+  sales, split payments, partial refunds.
+* **Restaurant:** menu with recipes and food cost, ingredient stock, tables, KOT by station, kitchen display, bill
+  discount, split payments, Swiggy/Zomato through UrbanPiper.
+
+## Gaps
+
+### Phase 1: shared basics both modules need (all T)
+
+| Feature | Notes |
+|---|---|
+| GST details | Business GSTIN, legal name, state; FSSAI number on food bills; HSN/SAC per product and dish; CGST/SGST or IGST stored per line by place of supply; invoice series; round-off line. |
+| Customers and credit (khata) | Customer master in **core** (both modules use it), purchase history, sale on credit, due collection, statement. |
+| Shifts and cash | Open/close till with float, cash in/out, X and Z reports, expected versus counted cash. |
+| Staff controls | Quick PIN switch on a shared till, manager approval for voids, discounts and refunds, audit log. |
+| Reports | Date ranges, all outlets together, item/category/tax/payment/staff/hourly reports, CSV export, GSTR-1 data (B2B, B2C, HSN summary). |
+
+### Phase 2: retail (supermarkets and groceries)
+
+| Feature | Level |
+|---|---|
+| Bill-level discount, hold and recall bills, exchanges | T |
+| Several barcodes per product, pack sizes (case of 12 → each), MRP | T |
+| Weighing-scale labels (EAN-13 with prefix 2x: PLU plus weight or price) | T |
+| Variants (size, colour) | T |
+| Batches with expiry, first-expiry-first-out, near-expiry alerts | T |
+| Suppliers, purchase orders, goods received (GRN), purchase returns, supplier dues | T |
+| Stock counts (count sessions with scanning, variance report), transfers between stores | T |
+| Promotions: buy X get Y, slabs, combos, scheduled offers, price lists | T |
+| Barcode and shelf-label printing | T |
+| Reorder suggestions from sales | C |
+
+### Phase 3: restaurant
+
+| Feature | Level |
+|---|---|
+| Add-on groups and variants (half/full, extra cheese), combos | T |
+| Split bill into separate checks, merge tables | T |
+| Service charge, packaging charge, tips | T / C |
+| Suppliers and purchases for ingredients (shared with retail purchasing) | T |
+| Semi-finished recipes (gravy used by several dishes), wastage report, day-end stock count | C |
+| Offline order taking | T |
+| Reservations and waitlist | C |
+| QR table ordering | C |
+| Courses (starters first, mains later) | C |
+| Menu by time of day or channel | C |
+
+### Phase 4: growth
+
+| Feature | Level |
+|---|---|
+| Loyalty points, coupons, gift vouchers | C |
+| Bills and offers by WhatsApp/SMS | C |
+| E-invoice (IRN) and e-way bill through a GST service provider | C (required above ₹5 cr turnover) |
+| Tally export, then Zoho Books/QuickBooks/Xero | T (India) |
+| Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T |
+| Owner dashboard on mobile with live sales and alerts | C |
+| Central kitchen (indents, production, transfers), chain controls | D |
+| Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T |
+
+## Design notes
+
+* Customers, suppliers and tax details are shared, so they belong in the **core**, not in a module: modules may only
+  reference core tables (ADR 0001).
+* Purchasing could be a new `purchasing` module once stock is shared; until then each module keeps its own receive
+  flow against its own stock tables.

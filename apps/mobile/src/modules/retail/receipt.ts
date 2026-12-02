@@ -47,7 +47,7 @@ export function receiptFromSale(sale: Sale): ReceiptData {
   };
 }
 
-const methodLabel: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other" };
+const methodLabel: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other", account: "On account" };
 export const paymentLabel = (m: PaymentMethod) => methodLabel[m];
 
 export function receiptText(r: ReceiptData, store: Store, business: Business | null): string {

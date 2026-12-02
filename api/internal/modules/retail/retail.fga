@@ -15,4 +15,3 @@ extend type store
     define can_manage_inventory: manager or can_manage_catalog from business
     # Money goes back to the customer: not for cashiers.
     define can_refund: manager or owner from business or admin from business
-    define can_view_reports: manager or owner from business or admin from business or can_view from business

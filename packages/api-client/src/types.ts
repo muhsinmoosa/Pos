@@ -14,7 +14,8 @@ export type BusinessRole = "owner" | "admin";
 export type ModuleId = "retail" | "restaurant";
 /** Store roles: core "manager" plus each module's (retail: cashier; restaurant: waiter, kitchen, biller). */
 export type StoreRole = "manager" | "cashier" | "waiter" | "kitchen" | "biller" | (string & {});
-export type PaymentMethod = "cash" | "card" | "upi" | "other";
+/** "account" puts the amount on the customer's credit (khata); it needs a customer with a credit limit. */
+export type PaymentMethod = "cash" | "card" | "upi" | "other" | "account";
 
 export interface User {
   id: string;
@@ -65,6 +66,21 @@ export interface Business {
   usage: Record<LimitKey, number>;
   pricesIncludeTax: boolean;
   receiptFooter: string;
+  /** ISO 3166-1 alpha-2, e.g. "IN". Picks the starting tax rates and what the tax ID is called. */
+  country: string;
+  /** Registered name on invoices, if different from name. */
+  legalName: string;
+  /** GSTIN, VAT number, EIN… */
+  taxId: string;
+  /** What the country calls the tax ID ("GSTIN", "VAT No"). */
+  taxIdLabel: string;
+  /** State/province code used for place of supply (India: GST state code, "32" = Kerala). */
+  region: string;
+  address: string;
+  /** Food business licence printed on food bills (FSSAI number in India). */
+  foodLicence: string;
+  /** Round bill totals to this many minor units (100 = whole rupee); 0 = no rounding. */
+  roundTo: number;
   /** The caller's role on this business; undefined if they only work in some stores. */
   role?: BusinessRole;
   createdAt: string;
@@ -79,6 +95,12 @@ export interface Store {
   address: string;
   phone: string;
   timezone: string; // IANA, e.g. "Asia/Kolkata"
+  /** This location's own registration (one GSTIN per state), region and food licence; "" = the business's. */
+  region: string;
+  taxId: string;
+  foodLicence: string;
+  /** Tills here must open a shift before taking money. */
+  requireShift: boolean;
   /** The caller's main role here: their business role (owner/admin) if any, else their first store role. */
   role: BusinessRole | StoreRole;
   /** The caller's store roles here (a waiter can also be a cashier). */
@@ -148,3 +170,193 @@ export interface ApiErrorBody {
   /** For some "invalid" answers, a money amount in minor units the client needs. */
   amount?: number;
 }
+
+// ---- Shared commerce: tax, customers, shifts, approvals, audit, reports ----
+
+export interface TaxComponent {
+  name: string; // "CGST", "VAT"
+  rateBps: number;
+}
+
+/** A tax rate: components inside the seller's region; interComponents when the buyer is in another one (IGST). */
+export interface TaxRate {
+  id: string;
+  name: string;
+  components: TaxComponent[];
+  interComponents: TaxComponent[] | null;
+  archived: boolean;
+}
+
+export interface TaxAmount extends TaxComponent {
+  amount: number;
+}
+
+export interface TaxPreset {
+  country: string;
+  taxIdLabel: string;
+  pricesIncludeTax: boolean;
+  rates: Omit<TaxRate, "id" | "archived">[];
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  /** Their GSTIN/VAT number: their invoices are B2B. */
+  taxId: string;
+  /** Their state, for place of supply. */
+  region: string;
+  address: string;
+  notes: string;
+  /** 0 = no credit account. */
+  creditLimit: number;
+  /** What they owe (> 0). */
+  balance: number;
+  archived: boolean;
+  createdAt: string;
+}
+
+export type CustomerInput = Omit<Customer, "id" | "balance" | "createdAt" | "archived"> & { archived?: boolean };
+
+export interface LedgerEntry {
+  id: number;
+  storeId: string | null;
+  kind: "charge" | "payment" | "refund" | "adjustment";
+  /** > 0 added to what they owe. */
+  amount: number;
+  balance: number;
+  method: string;
+  refModule: string;
+  refId: string;
+  refNo: string;
+  note: string;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface Shift {
+  id: string;
+  storeId: string;
+  register: string;
+  openedBy: string;
+  openedByName: string;
+  openedAt: string;
+  openingFloat: number;
+  closedBy: string | null;
+  closedAt: string | null;
+  countedCash: number | null;
+  expectedCash: number | null;
+  note: string;
+}
+
+/** X report while open, Z report once closed. */
+export interface ShiftReport extends Shift {
+  sales: number;
+  refunds: number;
+  dues: number;
+  payIns: number;
+  payOuts: number;
+  byMethod: { method: string; amount: number; count: number }[];
+  cashExpected: number;
+  /** counted − expected, once closed. */
+  difference: number | null;
+  movements: { kind: "pay_in" | "pay_out"; amount: number; note: string; createdAt: string }[];
+}
+
+export interface AuditRecord {
+  id: number;
+  storeId: string | null;
+  userId: string | null;
+  userName: string;
+  approvedBy: string | null;
+  approverName: string;
+  action: string;
+  refModule: string;
+  refId: string;
+  amount: number;
+  detail: string;
+  createdAt: string;
+}
+
+export interface ReportBucket {
+  key: string;
+  name?: string;
+  count: number;
+  qtyMilli?: number;
+  taxable: number;
+  tax: number;
+  total: number;
+  cost?: number;
+}
+
+export interface SalesReport {
+  currency: string;
+  from: string;
+  to: string;
+  invoices: number;
+  creditNotes: number;
+  gross: number;
+  returns: number;
+  net: number;
+  taxable: number;
+  tax: number;
+  discount: number;
+  charges: number;
+  roundOff: number;
+  cost: number;
+  averageBill: number;
+  byDay: ReportBucket[];
+  byHour: ReportBucket[];
+  byStore: ReportBucket[];
+  byModule: ReportBucket[];
+  byChannel: ReportBucket[];
+  byStaff: ReportBucket[];
+  byPayment: ReportBucket[];
+  byCategory: ReportBucket[];
+  topItems: ReportBucket[];
+}
+
+export interface TaxRow {
+  key: string;
+  unit?: string;
+  qtyMilli?: number;
+  taxable: number;
+  tax: number;
+  total: number;
+  components: TaxAmount[];
+}
+
+export interface ReportDocument {
+  module: string;
+  kind: "invoice" | "credit_note";
+  id: string;
+  storeId: string;
+  no: string;
+  date: string;
+  channel: string;
+  customerName: string;
+  customerTaxId: string;
+  placeOfSupply: string;
+  total: number;
+}
+
+export interface TaxReport {
+  currency: string;
+  taxable: number;
+  tax: number;
+  byRate: TaxRow[];
+  /** HSN/SAC summary. */
+  byTaxCode: TaxRow[];
+  byComponent: TaxAmount[];
+  b2b: ReportDocument[];
+  b2cInterRegion: TaxRow[];
+  creditNotes: number;
+}
+
+/** from/to: dates (YYYY-MM-DD, local to the store; to is inclusive) or RFC 3339 times. */
+export type ReportRange = {
+  from?: string;
+  to?: string;
+  storeId?: string;
+};

@@ -11,5 +11,5 @@ const (
 	CanSell            authz.Relation = "can_sell"
 	CanManageInventory authz.Relation = "can_manage_inventory"
 	CanRefund          authz.Relation = "can_refund"
-	CanViewReports     authz.Relation = "can_view_reports"
+	CanViewReports                    = authz.CanViewReports // core relation, shared by every module
 )

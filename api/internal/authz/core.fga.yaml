@@ -47,3 +47,23 @@ tests:
       - user: user:help
         object: store:main
         assertions: { can_view: true, can_manage_staff: false }
+  - name: shared commerce permissions
+    check:
+      - user: user:sam
+        object: store:main
+        assertions: { can_serve: true, can_approve: false, can_view_reports: false }
+      - user: user:mia
+        object: store:main
+        assertions: { can_serve: true, can_approve: true, can_view_reports: true }
+      - user: user:mia
+        object: store:north
+        assertions: { can_serve: false, can_approve: false }
+      - user: user:adam
+        object: store:north
+        assertions: { can_approve: true, can_view_reports: true }
+      - user: user:adam
+        object: business:acme
+        assertions: { can_manage_customers: true, can_view_reports: true, can_view_audit: true }
+      - user: user:mia
+        object: business:acme
+        assertions: { can_manage_customers: false, can_view_reports: false }

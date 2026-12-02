@@ -97,7 +97,7 @@ const onlineTone: Record<OnlineStatus, string> = {
   cancelled: "danger",
 };
 
-export const payLabel: Record<PaymentMethod | "online", string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other", online: "Paid online" };
+export const payLabel: Record<PaymentMethod | "online", string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other", account: "On account", online: "Paid online" };
 
 export const platformName = (p: string) => (p ? p.charAt(0).toUpperCase() + p.slice(1) : "Online");
 

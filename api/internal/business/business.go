@@ -6,6 +6,7 @@ package business
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +18,9 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 	"github.com/muhsinmoosa/pos/api/internal/module"
+	"github.com/muhsinmoosa/pos/api/internal/money"
 	"github.com/muhsinmoosa/pos/api/internal/plans"
+	"github.com/muhsinmoosa/pos/api/internal/tax"
 )
 
 // Flusher applies queued OpenFGA changes right after a commit (authz.Outbox).
@@ -47,18 +50,34 @@ type Business struct {
 	Usage            map[string]int  `json:"usage"`  // limit key → current count
 	PricesIncludeTax bool            `json:"pricesIncludeTax"`
 	ReceiptFooter    string          `json:"receiptFooter"`
-	Role             string          `json:"role,omitempty"`
-	CreatedAt        time.Time       `json:"createdAt"`
+	Details
+	Role      string    `json:"role,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Details are the legal and tax details printed on invoices.
+type Details struct {
+	Country     string `json:"country"`    // ISO 3166-1 alpha-2
+	LegalName   string `json:"legalName"`  // registered name, if different
+	TaxID       string `json:"taxId"`      // GSTIN, VAT number…
+	TaxIDLabel  string `json:"taxIdLabel"` // what the country calls it
+	Region      string `json:"region"`     // state/province code for place of supply
+	Address     string `json:"address"`
+	FoodLicence string `json:"foodLicence"` // FSSAI number in India
+	RoundTo     int    `json:"roundTo"`     // round bills to this many minor units (100 = whole rupee); 0 = no rounding
 }
 
 const businessCols = `b.id, b.name, b.currency, b.plan, b.prices_include_tax, b.receipt_footer, b.created_at,
+	b.country, b.legal_name, b.tax_id, b.tax_id_label, b.region, b.address, b.food_licence, b.round_to,
 	(SELECT count(*) FROM stores s WHERE s.business_id = b.id),
 	ARRAY(SELECT module FROM business_modules m WHERE m.business_id = b.id ORDER BY module)`
 
 func scanBusiness(row pgx.Row, extra ...any) (Business, error) {
 	var b Business
 	var stores int
+	d := &b.Details
 	dest := append([]any{&b.ID, &b.Name, &b.Currency, &b.Plan, &b.PricesIncludeTax, &b.ReceiptFooter, &b.CreatedAt,
+		&d.Country, &d.LegalName, &d.TaxID, &d.TaxIDLabel, &d.Region, &d.Address, &d.FoodLicence, &d.RoundTo,
 		&stores, &b.Modules}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return b, err
@@ -87,6 +106,9 @@ type CreateInput struct {
 	StoreName        string   `json:"storeName"`
 	Timezone         string   `json:"timezone"`
 	Modules          []string `json:"modules"` // e.g. ["retail"], ["restaurant"], ["restaurant", "retail"]; default ["retail"]
+	// Country (ISO 3166-1 alpha-2) picks the starting tax rates and the tax ID's name; prices_include_tax follows
+	// the country unless given.
+	Country string `json:"country"`
 }
 
 func cleanName(field, s string, max int) (string, error) {
@@ -139,7 +161,12 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Bu
 	if len(currency) != 3 || strings.Trim(currency, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
 		return Business{}, apperr.Invalidf("currency", "ISO 4217 code, e.g. INR")
 	}
-	includeTax := true
+	country := strings.ToUpper(strings.TrimSpace(in.Country))
+	if country != "" && !countryRe.MatchString(country) {
+		return Business{}, apperr.Invalidf("country", "two-letter country code, e.g. IN")
+	}
+	preset := tax.PresetFor(country)
+	includeTax := country == "" || preset.Inclusive
 	if in.PricesIncludeTax != nil {
 		includeTax = *in.PricesIncludeTax
 	}
@@ -153,9 +180,14 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Bu
 	}
 	var id string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO businesses (name, currency, prices_include_tax, created_by)
-			VALUES ($1, $2, $3, $4) RETURNING id`, name, currency, includeTax, userID).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO businesses (name, currency, prices_include_tax, created_by, country, tax_id_label)
+			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, name, currency, includeTax, userID, country, preset.TaxIDLabel).Scan(&id); err != nil {
 			return err
+		}
+		if country != "" {
+			if err := insertRates(ctx, tx, id, preset.Rates); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO business_members (business_id, user_id, role) VALUES ($1, $2, 'owner')`, id, userID); err != nil {
 			return err
@@ -240,7 +272,45 @@ type UpdateInput struct {
 	Name             string `json:"name"`
 	PricesIncludeTax bool   `json:"pricesIncludeTax"`
 	ReceiptFooter    string `json:"receiptFooter"`
+	Details
 }
+
+var countryRe = regexp.MustCompile(`^[A-Z]{2}$`)
+
+func (d *Details) clean() error {
+	d.Country = strings.ToUpper(strings.TrimSpace(d.Country))
+	if d.Country != "" && !countryRe.MatchString(d.Country) {
+		return apperr.Invalidf("country", "two-letter country code, e.g. IN")
+	}
+	for _, f := range []struct {
+		name string
+		v    *string
+		max  int
+	}{{"legalName", &d.LegalName, 160}, {"taxId", &d.TaxID, 40}, {"taxIdLabel", &d.TaxIDLabel, 20},
+		{"region", &d.Region, 20}, {"address", &d.Address, 400}, {"foodLicence", &d.FoodLicence, 40}} {
+		*f.v = strings.TrimSpace(*f.v)
+		if utf8.RuneCountInString(*f.v) > f.max {
+			return apperr.Invalidf(f.name, "too long")
+		}
+	}
+	d.TaxID = strings.ToUpper(d.TaxID)
+	if d.TaxIDLabel == "" {
+		d.TaxIDLabel = "Tax ID"
+	}
+	if d.Country == "IN" && d.TaxID != "" && !gstinRe.MatchString(d.TaxID) {
+		return apperr.Invalidf("taxId", "a GSTIN is 15 characters, e.g. 32ABCDE1234F1Z5")
+	}
+	if d.Country == "IN" && d.TaxID != "" && d.Region == "" {
+		d.Region = d.TaxID[:2] // the GSTIN starts with the state code
+	}
+	if d.RoundTo < 0 || d.RoundTo > 100000 {
+		return apperr.Invalidf("roundTo", "0 (off) up to 100000 minor units")
+	}
+	return nil
+}
+
+// gstinRe: 2-digit state, 10-character PAN, entity number, 'Z', check character.
+var gstinRe = regexp.MustCompile(`^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$`)
 
 func (s *Service) Update(ctx context.Context, userID, id string, in UpdateInput) (Business, error) {
 	if err := s.RequireBusiness(ctx, userID, authz.CanManageBusiness, id); err != nil {
@@ -253,8 +323,15 @@ func (s *Service) Update(ctx context.Context, userID, id string, in UpdateInput)
 	if utf8.RuneCountInString(in.ReceiptFooter) > 500 {
 		return Business{}, apperr.Invalidf("receiptFooter", "too long")
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE businesses SET name = $2, prices_include_tax = $3, receipt_footer = $4, updated_at = now()
-		WHERE id = $1`, id, name, in.PricesIncludeTax, strings.TrimSpace(in.ReceiptFooter)); err != nil {
+	if err := in.Details.clean(); err != nil {
+		return Business{}, err
+	}
+	d := in.Details
+	if _, err := s.pool.Exec(ctx, `UPDATE businesses SET name = $2, prices_include_tax = $3, receipt_footer = $4,
+		country = $5, legal_name = $6, tax_id = $7, tax_id_label = $8, region = $9, address = $10, food_licence = $11,
+		round_to = $12, updated_at = now()
+		WHERE id = $1`, id, name, in.PricesIncludeTax, strings.TrimSpace(in.ReceiptFooter),
+		d.Country, d.LegalName, d.TaxID, d.TaxIDLabel, d.Region, d.Address, d.FoodLicence, d.RoundTo); err != nil {
 		return Business{}, err
 	}
 	return s.get(ctx, userID, id)
@@ -308,15 +385,58 @@ type Settings struct {
 	Currency         string
 	PricesIncludeTax bool
 	Plan             plans.ID
+	Country          string
+	Region           string // the business's region; a store's own region wins (Seller)
+	RoundTo          int64  // bill round-off step in minor units, 0 = none
 }
 
 func (s *Service) Settings(ctx context.Context, q module.Querier, id string) (Settings, error) {
 	var st Settings
 	var plan string
-	err := q.QueryRow(ctx, `SELECT id, currency, prices_include_tax, plan FROM businesses WHERE id = $1`, id).
-		Scan(&st.ID, &st.Currency, &st.PricesIncludeTax, &plan)
+	err := q.QueryRow(ctx, `SELECT id, currency, prices_include_tax, plan, country, region, round_to FROM businesses WHERE id = $1`, id).
+		Scan(&st.ID, &st.Currency, &st.PricesIncludeTax, &plan, &st.Country, &st.Region, &st.RoundTo)
 	st.Plan = plans.Get(plan).ID
 	return st, err
+}
+
+// Seller is who sells at a store, for invoices: the store's own registration if it has one, else the business's.
+type Seller struct {
+	Settings
+	Name        string `json:"name"`
+	LegalName   string `json:"legalName"`
+	TaxID       string `json:"taxId"`
+	TaxIDLabel  string `json:"taxIdLabel"`
+	Region      string `json:"region"`
+	Address     string `json:"address"`
+	FoodLicence string `json:"foodLicence"`
+	StoreName   string `json:"storeName"`
+	StoreCode   string `json:"storeCode"`
+}
+
+func (s *Service) Seller(ctx context.Context, q module.Querier, storeID string) (Seller, error) {
+	var se Seller
+	var plan string
+	err := q.QueryRow(ctx, `SELECT b.id, b.currency, b.prices_include_tax, b.plan, b.country, b.round_to,
+		b.name, b.legal_name, COALESCE(NULLIF(st.tax_id, ''), b.tax_id), b.tax_id_label,
+		COALESCE(NULLIF(st.region, ''), b.region), COALESCE(NULLIF(st.address, ''), b.address),
+		COALESCE(NULLIF(st.food_licence, ''), b.food_licence), st.name, st.code
+		FROM stores st JOIN businesses b ON b.id = st.business_id WHERE st.id = $1`, storeID).
+		Scan(&se.ID, &se.Currency, &se.PricesIncludeTax, &plan, &se.Country, &se.RoundTo,
+			&se.Name, &se.LegalName, &se.TaxID, &se.TaxIDLabel, &se.Region, &se.Address, &se.FoodLicence, &se.StoreName, &se.StoreCode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return se, apperr.ErrNotFound
+	}
+	se.Plan = plans.Get(plan).ID
+	se.Settings.Region = se.Region
+	return se, err
+}
+
+// RoundOff is the adjustment that rounds a bill total to the business's step (half away from zero).
+func RoundOff(total, step int64) int64 {
+	if step <= 1 {
+		return 0
+	}
+	return money.DivRound(total, step)*step - total
 }
 
 // CheckLimit enforces a plan limit inside the caller's transaction: it locks the business row (so concurrent

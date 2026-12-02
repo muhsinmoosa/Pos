@@ -27,6 +27,10 @@ type business
     define can_manage_staff: owner or admin
     define can_manage_stores: owner or admin
     define can_view: owner or admin or support from platform or admin from platform
+    # Customer accounts (credit limits, balance adjustments), reports across locations, the audit log.
+    define can_manage_customers: owner or admin
+    define can_view_reports: owner or admin
+    define can_view_audit: owner or admin
 
 # A location of a business (shop, branch, restaurant outlet). Modules add their roles (cashier, receptionist…) and
 # permissions with `extend type store`.
@@ -41,3 +45,8 @@ type store
     define can_manage_store: can_manage_stores from business
     define can_manage_staff: manager or can_manage_staff from business
     define can_view: member or manager or can_view from business
+    # Anyone working here looks up and adds customers, takes their dues, runs their own shift.
+    define can_serve: member or manager or can_manage_stores from business
+    # Managers approve voids, discounts and refunds with their PIN, see every shift and pay cash out.
+    define can_approve: manager or can_manage_stores from business
+    define can_view_reports: manager or can_view from business

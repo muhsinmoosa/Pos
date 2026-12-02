@@ -133,7 +133,15 @@ function StoreForm({
   const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v }));
   const m = useMutation({
     mutationFn: () => {
-      const body = { ...f, name: f.name.trim(), code: f.code.trim().toUpperCase() };
+      const body = {
+        region: store?.region ?? "",
+        taxId: store?.taxId ?? "",
+        foodLicence: store?.foodLicence ?? "",
+        requireShift: store?.requireShift ?? false,
+        ...f,
+        name: f.name.trim(),
+        code: f.code.trim().toUpperCase(),
+      };
       return store ? api.updateStore(store.id, body) : api.createStore(business.id, body);
     },
     onSuccess: onSaved,
@@ -489,7 +497,7 @@ function BusinessTab({ business }: { business: Business }) {
     setFooter(business.receiptFooter);
   }, [business]);
   const m = useMutation({
-    mutationFn: () => api.updateBusiness(business.id, { name: name.trim(), pricesIncludeTax: pit, receiptFooter: footer }),
+    mutationFn: () => api.updateBusiness(business.id, { ...business, name: name.trim(), pricesIncludeTax: pit, receiptFooter: footer }),
     onSuccess: () => {
       setSaved(true);
       void reloadMe();
