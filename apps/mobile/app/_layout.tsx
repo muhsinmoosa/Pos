@@ -3,6 +3,7 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { SessionProvider, useSession } from "../src/session";
+import { ApprovalProvider } from "../src/approval";
 import { startModuleServices } from "../src/modules/services";
 import { loadModuleInfo } from "../src/moduleInfo";
 import { Loading } from "../src/ui";
@@ -51,7 +52,9 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <StatusBar style="dark" />
       <SessionProvider>
-        <RootStack />
+        <ApprovalProvider>
+          <RootStack />
+        </ApprovalProvider>
       </SessionProvider>
     </SafeAreaProvider>
   );

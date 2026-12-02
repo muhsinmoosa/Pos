@@ -4,6 +4,7 @@ import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { errorMessage } from "./lib/api";
 import { SessionProvider, useMeQuery, useSession } from "./lib/session";
+import { ApprovalProvider } from "./lib/approval";
 import { visiblePages } from "./modules/registry";
 import { OnboardingPage } from "./pages/Onboarding";
 import { SettingsPage } from "./pages/Settings";
@@ -23,9 +24,11 @@ export function App() {
 
   return (
     <SessionProvider me={me.data}>
-      <HashRouter>
-        <AppRoutes />
-      </HashRouter>
+      <ApprovalProvider>
+        <HashRouter>
+          <AppRoutes />
+        </HashRouter>
+      </ApprovalProvider>
     </SessionProvider>
   );
 }

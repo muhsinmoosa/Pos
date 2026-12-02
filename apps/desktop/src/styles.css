@@ -392,3 +392,9 @@ fieldset { border: 0; padding: 0; margin: 0; }
   .sidebar-foot .user, .sidebar-foot .muted, .nav-heading { display: none; }
   .grid3 { grid-template-columns: 1fr 1fr; }
 }
+
+/* Customer picker */
+.pick-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 360px; overflow: auto; }
+.pick-list li { border-bottom: 1px solid var(--border); }
+.pick-row { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 10px 6px; cursor: pointer; }
+.pick-row:hover, .pick-row:focus-visible { background: var(--bg-soft, rgba(0,0,0,0.04)); }
