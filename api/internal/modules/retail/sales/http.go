@@ -57,8 +57,44 @@ func (h *Handlers) RegisterStore(r gin.IRoutes) {
 		}
 		limit, offset := business.Paging(c)
 		items, total, err := h.svc.List(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"),
-			ListQuery{From: from, To: to, FromDate: fromDate, ToDate: toDate, Q: c.Query("q"), Limit: limit, Offset: offset})
+			ListQuery{From: from, To: to, FromDate: fromDate, ToDate: toDate, Q: c.Query("q"), CustomerID: c.Query("customerId"),
+				Limit: limit, Offset: offset})
 		apperr.Reply(c, http.StatusOK, gin.H{"items": items, "total": total}, err)
+	})
+	r.POST("/sales/quote", func(c *gin.Context) {
+		var in Input
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		sale, err := h.svc.Quote(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), in)
+		apperr.Reply(c, http.StatusOK, sale, err)
+	})
+	r.POST("/exchanges", func(c *gin.Context) {
+		var in ExchangeInput
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		ex, err := h.svc.Exchange(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), in)
+		apperr.Reply(c, http.StatusCreated, ex, err)
+	})
+	r.GET("/held-bills", func(c *gin.Context) {
+		hs, err := h.svc.HeldBills(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, hs, err)
+	})
+	r.POST("/held-bills", func(c *gin.Context) {
+		var in HoldInput
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		hb, err := h.svc.Hold(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), in)
+		apperr.Reply(c, http.StatusCreated, hb, err)
+	})
+	r.POST("/held-bills/:hid/recall", func(c *gin.Context) {
+		hb, err := h.svc.Recall(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("hid"))
+		apperr.Reply(c, http.StatusOK, hb, err)
 	})
 	r.GET("/sales/:id", func(c *gin.Context) {
 		sale, err := h.svc.Get(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("id"))

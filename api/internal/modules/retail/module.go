@@ -1,7 +1,11 @@
-// Package retail is the module for supermarkets, hypermarkets, groceries and other shops: a business-wide catalog,
-// tills (sales that work offline), stock per location, refunds and the daily report.
+// Package retail is the module for supermarkets, hypermarkets, groceries and other shops: a business-wide catalog
+// (variants, packs, scale labels, promotions, price lists), tills (sales that work offline, held bills, exchanges),
+// stock per location (batches with expiry, counts, transfers), purchasing, refunds and reports. Sales and refunds
+// count in the core reports as invoices and credit notes (module.Reporter).
 //
-// Routes: /businesses/:bid/retail/{categories,products} and /stores/:sid/retail/{catalog,inventory,sales,reports}.
+// Routes: /businesses/:bid/retail/{categories,products,settings,promotions,price-lists,customers} and
+// /stores/:sid/retail/{catalog,scan,inventory,batches,counts,transfers,sales,exchanges,held-bills,purchase-orders,
+// grns,purchase-returns,reorder,reports}.
 // Tables: retail_* (migrations/). Permissions: retail.fga. Role: cashier. Limit: retail.active_products.
 package retail
 
@@ -16,6 +20,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/module"
 	"github.com/muhsinmoosa/pos/api/internal/modules/retail/catalog"
 	"github.com/muhsinmoosa/pos/api/internal/modules/retail/inventory"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/purchasing"
 	"github.com/muhsinmoosa/pos/api/internal/modules/retail/sales"
 	"github.com/muhsinmoosa/pos/api/internal/plans"
 )
@@ -32,7 +37,7 @@ const ID = "retail"
 var Info = module.Info{
 	ID:          ID,
 	Name:        "Retail",
-	Description: "Supermarkets, groceries and shops: catalog, barcode tills that work offline, stock, refunds, reports",
+	Description: "Supermarkets, groceries and shops: catalog with variants and packs, barcode and scale-label tills that work offline, promotions, stock with batches, purchasing, refunds and exchanges, reports",
 	Roles: []module.Role{
 		{ID: "cashier", Name: "Cashier", Description: "Sells at the till and looks up sales"},
 	},
@@ -45,6 +50,8 @@ type Module struct {
 	catalog   *catalog.Handlers
 	inventory *inventory.Handlers
 	sales     *sales.Handlers
+	salesSvc  *sales.Service
+	purchase  *purchasing.Handlers
 }
 
 // Definition is the module without services, for building the registry and the OpenFGA model.
@@ -54,7 +61,9 @@ func Definition() *Module { return &Module{} }
 func (m *Module) Wire(pool *pgxpool.Pool, biz *business.Service) {
 	m.catalog = catalog.NewHandlers(catalog.NewService(pool, biz))
 	m.inventory = inventory.NewHandlers(inventory.NewService(pool, biz))
-	m.sales = sales.NewHandlers(sales.NewService(pool, biz))
+	m.salesSvc = sales.NewService(pool, biz)
+	m.sales = sales.NewHandlers(m.salesSvc)
+	m.purchase = purchasing.NewHandlers(purchasing.NewService(pool, biz))
 }
 
 func (m *Module) Info() module.Info { return Info }
@@ -71,6 +80,12 @@ func (m *Module) Routes(r module.Routes) {
 	m.catalog.RegisterStore(r.Store)
 	m.inventory.RegisterStore(r.Store)
 	m.sales.RegisterStore(r.Store)
+	m.purchase.RegisterStore(r.Store)
+}
+
+// Documents lists the module's sales and refunds for the core reports (module.Reporter).
+func (m *Module) Documents(ctx context.Context, _ module.Querier, f module.ReportFilter) ([]module.Document, error) {
+	return m.salesSvc.Documents(ctx, f)
 }
 
 func (m *Module) Usage(ctx context.Context, q module.Querier, businessID string) (map[string]int, error) {

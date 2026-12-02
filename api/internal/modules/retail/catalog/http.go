@@ -9,6 +9,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/auth"
 	"github.com/muhsinmoosa/pos/api/internal/business"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/settings"
 )
 
 type Handlers struct{ svc *Service }
@@ -17,7 +18,8 @@ func NewHandlers(svc *Service) *Handlers { return &Handlers{svc: svc} }
 
 func listQuery(c *gin.Context) ListQuery {
 	limit, offset := business.Paging(c)
-	q := ListQuery{Q: c.Query("q"), Barcode: c.Query("barcode"), CategoryID: c.Query("categoryId"), Limit: limit, Offset: offset}
+	q := ListQuery{Q: c.Query("q"), Barcode: c.Query("barcode"), CategoryID: c.Query("categoryId"), ParentID: c.Query("parentId"),
+		Limit: limit, Offset: offset}
 	switch c.Query("active") {
 	case "true":
 		t := true
@@ -92,6 +94,75 @@ func (h *Handlers) RegisterBusiness(r gin.IRoutes) {
 		apperr.Reply(c, http.StatusNoContent, nil, err)
 	})
 
+	r.GET("/settings", func(c *gin.Context) {
+		st, err := h.svc.Settings(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, st, err)
+	})
+	r.PUT("/settings", func(c *gin.Context) {
+		var in settings.Settings
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		st, err := h.svc.SaveSettings(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), in)
+		apperr.Reply(c, http.StatusOK, st, err)
+	})
+
+	r.GET("/promotions", func(c *gin.Context) {
+		ps, err := h.svc.Promotions(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, ps, err)
+	})
+	savePromo := func(c *gin.Context, id string, status int) {
+		var in Promotion
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		p, err := h.svc.SavePromotion(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), id, in)
+		apperr.Reply(c, status, p, err)
+	}
+	r.POST("/promotions", func(c *gin.Context) { savePromo(c, "", http.StatusCreated) })
+	r.PUT("/promotions/:prid", func(c *gin.Context) { savePromo(c, c.Param("prid"), http.StatusOK) })
+	r.DELETE("/promotions/:prid", func(c *gin.Context) {
+		err := h.svc.DeletePromotion(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("prid"))
+		apperr.Reply(c, http.StatusNoContent, nil, err)
+	})
+
+	r.GET("/price-lists", func(c *gin.Context) {
+		ls, err := h.svc.PriceLists(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, ls, err)
+	})
+	saveList := func(c *gin.Context, id string, status int) {
+		var in PriceListInput
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		l, err := h.svc.SavePriceList(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), id, in)
+		apperr.Reply(c, status, l, err)
+	}
+	r.POST("/price-lists", func(c *gin.Context) { saveList(c, "", http.StatusCreated) })
+	r.PUT("/price-lists/:plid", func(c *gin.Context) { saveList(c, c.Param("plid"), http.StatusOK) })
+	r.DELETE("/price-lists/:plid", func(c *gin.Context) {
+		err := h.svc.DeletePriceList(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("plid"))
+		apperr.Reply(c, http.StatusNoContent, nil, err)
+	})
+	type listRef struct {
+		PriceListID *string `json:"priceListId"`
+	}
+	r.GET("/customers/:cid/price-list", func(c *gin.Context) {
+		id, err := h.svc.CustomerPriceList(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("cid"))
+		apperr.Reply(c, http.StatusOK, listRef{id}, err)
+	})
+	r.PUT("/customers/:cid/price-list", func(c *gin.Context) {
+		var in listRef
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		err := h.svc.SetCustomerPriceList(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("cid"), in.PriceListID)
+		apperr.Reply(c, http.StatusOK, listRef{emptyNil(in.PriceListID)}, err)
+	})
 }
 
 // RegisterStore adds routes under /stores/:sid/retail.
@@ -112,5 +183,9 @@ func (h *Handlers) RegisterStore(r gin.IRoutes) {
 		}
 		items, total, err := h.svc.StoreCatalog(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), q, since)
 		apperr.Reply(c, http.StatusOK, gin.H{"items": items, "total": total}, err)
+	})
+	r.GET("/scan", func(c *gin.Context) {
+		res, err := h.svc.Scan(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Query("code"))
+		apperr.Reply(c, http.StatusOK, res, err)
 	})
 }

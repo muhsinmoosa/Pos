@@ -49,7 +49,7 @@ func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (Dail
 	}
 	from, to := day, day.AddDate(0, 0, 1)
 
-	r := DailyReport{Date: day.Format("2006-01-02"), ByMethod: map[string]int64{"cash": 0, "card": 0, "upi": 0, "other": 0},
+	r := DailyReport{Date: day.Format("2006-01-02"), ByMethod: map[string]int64{"cash": 0, "card": 0, "upi": 0, "other": 0, "account": 0},
 		TopProducts: []TopProduct{}}
 	if err := s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(subtotal), 0), COALESCE(sum(discount), 0), COALESCE(sum(tax), 0),
 		COALESCE(sum(total), 0) FROM retail_sales WHERE store_id = $1 AND occurred_at >= $2 AND occurred_at < $3`, storeID, from, to).
@@ -85,22 +85,30 @@ func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (Dail
 	}
 	r.ByMethod["cash"] -= change
 
-	rows, err = s.pool.Query(ctx, `SELECT r.method, sum(r.amount) FROM retail_refunds r JOIN retail_sales s ON s.id = r.sale_id
+	// Refunds paid back by their method; the part of an exchange's return put toward the new sale cancels its
+	// "exchange" payment.
+	rows, err = s.pool.Query(ctx, `SELECT r.method, sum(r.amount), sum(r.credited) FROM retail_refunds r JOIN retail_sales s ON s.id = r.sale_id
 		WHERE s.store_id = $1 AND r.created_at >= $2 AND r.created_at < $3 GROUP BY r.method`, storeID, from, to)
 	if err != nil {
 		return r, err
 	}
 	for rows.Next() {
 		var m string
-		var a int64
-		if err := rows.Scan(&m, &a); err != nil {
+		var a, credited int64
+		if err := rows.Scan(&m, &a, &credited); err != nil {
 			rows.Close()
 			return r, err
 		}
-		r.ByMethod[m] -= a
+		r.ByMethod[m] -= a - credited
+		if credited > 0 {
+			r.ByMethod["exchange"] -= credited
+		}
 		r.Refunds += a
 	}
 	rows.Close()
+	if r.ByMethod["exchange"] == 0 {
+		delete(r.ByMethod, "exchange")
+	}
 	r.Net = r.Total - r.Refunds
 
 	rows, err = s.pool.Query(ctx, `SELECT l.product_id, max(l.name), sum(l.quantity_milli), sum(l.total)
