@@ -180,7 +180,7 @@ export type StockReason = "purchase" | "count" | "waste" | "correction";
 export interface IngredientMovement {
   id: string;
   change: number;
-  reason: StockReason | "kot" | "kot_cancelled" | "production" | "production_use";
+  reason: StockReason | "kot" | "kot_cancelled" | "production" | "production_use" | "transfer_out" | "transfer_in";
   note: string;
   kotId: string | null;
   createdAt: string;
@@ -262,6 +262,8 @@ export interface OrderLine {
   kotNumber: number | null;
   voided: boolean;
   voidReason: string;
+  /** How much of the line credit notes gave back (paid bills). */
+  refundedQuantity: number;
 }
 
 export interface RestaurantPayment {
@@ -343,8 +345,11 @@ export interface RestaurantOrder {
   change: number;
   /** On top of the bill, not revenue. */
   tips: number;
-  /** Loyalty points the linked customer earned when it was paid. */
+  /** Loyalty points the linked customer earned when it was paid (online orders: the customer matched by phone). */
   pointsEarned: number;
+  /** Credit notes against this bill so far. */
+  refunded: number;
+  refunds: RestaurantRefundRef[];
   balance: number;
   /** Given when the bill is first printed, e.g. "MAIN/00042"; "" before. */
   invoiceNo: string;
@@ -515,6 +520,8 @@ export interface RestaurantSettings {
   discountApprovalBps: number;
   /** Guests may order from the table's QR code. */
   qrOrdering: boolean;
+  /** This outlet is a central kitchen: the business's other outlets send it indents. */
+  centralKitchen: boolean;
 }
 
 export interface InvoiceSeller {
@@ -687,4 +694,164 @@ export interface RestaurantStockCount {
     varianceCost: number;
   }[];
   createdAt: string;
+}
+
+// Refunds (credit notes) ---------------------------------------------------------------------------------------
+
+export type RefundMethod = "cash" | "card" | "upi" | "other" | "account" | "points" | "voucher";
+
+export interface RestaurantRefundInput {
+  /** A client UUID: sending it again makes the refund once. */
+  id: string;
+  /** Portions of bill lines (their service/packaging charges follow in proportion)… */
+  lines?: { lineId: string; quantity: number }[];
+  /** …or an amount (minor units) spread over the whole bill. */
+  amount?: number;
+  /** account: off the customer's dues; points: back to their points; voucher: back on the voucher paid with. */
+  method: RefundMethod;
+  /** Required. */
+  reason: string;
+  approvalPin?: string;
+  /** Give it back as a new store-credit voucher (method becomes voucher; print voucherCode). */
+  storeCredit?: boolean;
+  /** 0 = no expiry. */
+  storeCreditDays?: number;
+}
+
+export interface RestaurantRefundLine {
+  lineId: string | null;
+  chargeKind: "service" | "packaging" | null;
+  name: string;
+  taxCode: string;
+  /** 0: a share of an amount refund. */
+  quantity: number;
+  amount: number;
+  taxable: number;
+  tax: number;
+  components: TaxAmount[];
+}
+
+export interface RestaurantRefund {
+  id: string;
+  orderId: string;
+  orderNo: string;
+  /** The bill refunded. */
+  invoiceNo: string;
+  number: number;
+  /** e.g. "MAIN/CN/00001". */
+  creditNoteNo: string;
+  /** Tax and round-off included. */
+  amount: number;
+  taxable: number;
+  tax: number;
+  roundOff: number;
+  method: RefundMethod;
+  /** Store credit issued or the voucher refilled: print it. */
+  voucherCode: string;
+  reason: string;
+  userName: string;
+  approverName: string;
+  customer: RestaurantOrder["customer"];
+  taxSummary: TaxAmount[];
+  lines: RestaurantRefundLine[];
+  createdAt: string;
+}
+
+export interface RestaurantRefundRef {
+  id: string;
+  creditNoteNo: string;
+  amount: number;
+  method: RefundMethod;
+  reason: string;
+  createdAt: string;
+}
+
+export interface RestaurantCreditNote {
+  refund: RestaurantRefund;
+  seller: InvoiceSeller;
+  eInvoice: EInvoice | null;
+}
+
+// Central kitchen ------------------------------------------------------------------------------------------------
+
+export interface KitchenRef {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export type IndentStatus = "requested" | "approved" | "rejected" | "dispatched" | "received" | "cancelled";
+
+export interface IndentLine {
+  ingredientId: string;
+  name: string;
+  unit: IngredientUnit;
+  /** A prep item: the kitchen makes it with a production entry. */
+  prep: boolean;
+  requested: number;
+  /** null until the kitchen approves. */
+  approved: number | null;
+  /** On hand at the kitchen now. */
+  kitchenStock: number;
+}
+
+export interface Indent {
+  id: string;
+  number: number;
+  /** e.g. "MAIN/IND/00001" (the outlet's series). */
+  indentNo: string;
+  /** The outlet asking. */
+  store: KitchenRef;
+  kitchen: KitchenRef;
+  status: IndentStatus;
+  neededBy: string | null;
+  note: string;
+  /** The kitchen's note (why rejected…). */
+  reply: string;
+  transferId: string | null;
+  lines: IndentLine[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KitchenTransferLine {
+  ingredientId: string;
+  name: string;
+  unit: IngredientUnit;
+  sent: number;
+  received: number | null;
+  /** Per unit, when it left the kitchen. */
+  unitCost: number;
+  /** Sent, at cost. */
+  value: number;
+  /** Why a different quantity arrived. */
+  note: string;
+}
+
+export interface KitchenTransfer {
+  id: string;
+  number: number;
+  /** e.g. "CK/TR/00001" (the kitchen's series). */
+  transferNo: string;
+  from: KitchenRef;
+  to: KitchenRef;
+  indentId: string | null;
+  indentNo: string;
+  status: "dispatched" | "received";
+  value: number;
+  receivedValue: number;
+  note: string;
+  receiveNote: string;
+  /** Something arrived in a different quantity (audited). */
+  discrepancy: boolean;
+  lines: KitchenTransferLine[];
+  createdAt: string;
+  receivedAt: string | null;
+}
+
+export interface QtyLineInput {
+  ingredientId: string;
+  quantity: number;
+  /** Receiving: why a different quantity arrived. */
+  note?: string;
 }

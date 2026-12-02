@@ -1,4 +1,4 @@
-import type { OrderLine, RestaurantInvoice, RestaurantOrder, Store } from "@pos/api-client";
+import type { InvoiceSeller, OrderLine, RestaurantCreditNote, RestaurantInvoice, RestaurantOrder, Store } from "@pos/api-client";
 import { api } from "../../lib/api";
 import { dateTime, money, pct, qty } from "../../lib/format";
 import { printKitchenDoc, printReceiptDoc } from "../../lib/hardware/print";
@@ -36,15 +36,21 @@ hr{border:0;border-top:1px dashed #000;margin:6px 0}.big td{font-size:14px;font-
 .q{font-size:16px;font-weight:bold;width:3em}.item{font-size:15px;font-weight:bold}.note{font-style:italic;padding-left:3em}
 .void{text-decoration:line-through}`;
 
-/** Who the bill is from and to: legal name, tax ID, food licence; the buyer's tax ID and place of supply. */
-function parties(inv: RestaurantInvoice, store: Store) {
-  const { order: o, seller } = inv;
+/** The seller's lines under the outlet name, on printed bills, credit notes and the on-screen preview. */
+export function sellerLines(seller: InvoiceSeller, store: Pick<Store, "name" | "address" | "phone">): string[] {
   const head: string[] = [];
   if (seller.legalName && seller.legalName !== store.name) head.push(seller.legalName);
   if (seller.address || store.address) head.push(store.address || seller.address);
   if (store.phone) head.push(`Tel ${store.phone}`);
   if (seller.taxId) head.push(`${seller.taxIdLabel || "Tax ID"}: ${seller.taxId}`);
   if (seller.foodLicence) head.push(`Food licence: ${seller.foodLicence}`);
+  return head;
+}
+
+/** Who the bill is from and to: legal name, tax ID, food licence; the buyer's tax ID and place of supply. */
+function parties(inv: RestaurantInvoice, store: Store) {
+  const { order: o, seller } = inv;
+  const head = sellerLines(seller, store);
   const meta: [string, string][] = [
     [o.invoiceNo ? "Invoice" : "Bill", o.invoiceNo || o.orderNo],
     ["Order", o.orderNo],
@@ -119,6 +125,55 @@ export async function printBill(o: RestaurantOrder, store: Store, opts?: { cash?
   const inv = await api.restaurant.invoice(o.storeId, o.id);
   const { doc, html } = billDocs(inv, store);
   await printReceiptDoc(doc, html, opts);
+}
+
+/** A credit note (refund of a paid bill) as a print document and 80 mm HTML. */
+export function creditNoteDocs(cn: RestaurantCreditNote, store: Store): { doc: PrintDoc; html: string } {
+  const r = cn.refund;
+  const m = (v: number) => money(v, cn.seller.currency);
+  const head = sellerLines(cn.seller, store);
+  const meta: [string, string][] = [
+    ["Credit note", r.creditNoteNo],
+    ["Against invoice", r.invoiceNo || r.orderNo],
+    ["Date", dateTime(r.createdAt, store.timezone)],
+  ];
+  if (r.customer.name) meta.push(["Customer", r.customer.name]);
+  if (r.customer.taxId) meta.push([`Customer ${cn.seller.taxIdLabel || "tax ID"}`, r.customer.taxId]);
+  meta.push(["Reason", r.reason]);
+  const lines = r.lines.map((l) => ({
+    name: l.name,
+    amount: m(l.amount),
+    detail: l.quantity ? `${qty(l.quantity)} portion${l.quantity === 1 ? "" : "s"}` : l.chargeKind ? "charge" : "part of the bill",
+  }));
+  const tot: { label: string; value: string; bold?: boolean }[] = [{ label: "Taxable", value: m(r.taxable) }];
+  for (const c of r.taxSummary) if (c.amount) tot.push({ label: `${c.name} ${pct(c.rateBps)}`, value: m(c.amount) });
+  if (r.roundOff) tot.push({ label: "Round off", value: m(r.roundOff) });
+  tot.push({ label: "REFUND", value: m(r.amount), bold: true });
+  tot.push({ label: `Paid back: ${payLabel[r.method] ?? r.method}`, value: m(r.amount) });
+  const footer: string[] = [];
+  if (r.voucherCode) footer.push(`Voucher ${r.voucherCode}`);
+  const e = cn.eInvoice && cn.eInvoice.status === "generated" ? cn.eInvoice : null;
+  if (e?.irn) footer.push(`IRN ${e.irn}`, `Ack ${e.ackNo}`);
+  if (r.approverName) footer.push(`Approved by ${r.approverName}`);
+  const doc: PrintDoc = { title: [store.name, "CREDIT NOTE"], header: head, meta, lines, totals: tot, footer, qr: e?.signedQr || undefined };
+  const tr = (x: { label: string; value: string; bold?: boolean }) =>
+    `<tr${x.bold ? ' class="big"' : ""}><td>${esc(x.label)}</td><td class="r">${esc(x.value)}</td></tr>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(r.creditNoteNo)}</title><style>${CSS}</style></head><body>
+<h1>${esc(store.name)}</h1><h2>CREDIT NOTE</h2>
+${head.map((h) => `<div class="c muted">${esc(h)}</div>`).join("")}
+<hr><table>${meta.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${esc(v)}</td></tr>`).join("")}</table>
+<hr><table>${lines.map((l) => `<tr><td>${esc(l.name)}<div class="muted">${esc(l.detail)}</div></td><td class="r">${esc(l.amount)}</td></tr>`).join("")}</table>
+<hr><table>${tot.map(tr).join("")}</table>
+${footer.length ? `<hr>${footer.map((f) => `<div class="c muted">${esc(f)}</div>`).join("")}` : ""}
+</body></html>`;
+  return { doc, html };
+}
+
+/** Prints a credit note (fetched with the seller's details). */
+export async function printCreditNote(sid: string, refundId: string, store: Store) {
+  const cn = await api.restaurant.creditNote(sid, refundId);
+  const { doc, html } = creditNoteDocs(cn, store);
+  await printReceiptDoc(doc, html);
 }
 
 /** One kitchen ticket (one station), big type, options and notes under each dish. */

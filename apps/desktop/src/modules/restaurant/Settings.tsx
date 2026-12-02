@@ -40,6 +40,7 @@ function BillingRules() {
   const [taxCode, setTaxCode] = useState("");
   const [approval, setApproval] = useState("");
   const [qr, setQr] = useState(false);
+  const [central, setCentral] = useState(false);
   const [saved, setSaved] = useState(false);
   // Fill the form once the saved rules arrive (and again after saving).
   useEffect(() => {
@@ -51,6 +52,7 @@ function BillingRules() {
     setTaxCode(s.serviceChargeTaxCode);
     setApproval(String(s.discountApprovalBps / 100));
     setQr(s.qrOrdering);
+    setCentral(s.centralKitchen);
   }, [settings.data]);
   const scBps = pctToBps(sc || "0");
   const apBps = pctToBps(approval || "0");
@@ -64,6 +66,7 @@ function BillingRules() {
         serviceChargeTaxCode: taxCode.trim(),
         discountApprovalBps: apBps,
         qrOrdering: qr,
+        centralKitchen: central,
       }),
     onSuccess: (s) => {
       qc.setQueryData(["restaurant", "settings", sid], s);
@@ -122,6 +125,10 @@ function BillingRules() {
           <label className="check">
             <input type="checkbox" checked={qr} onChange={(e) => setQr(e.target.checked)} />
             Guests may order from the table's QR code (a waiter accepts their items)
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={central} onChange={(e) => setCentral(e.target.checked)} />
+            Central kitchen: the other outlets send indents here, and it dispatches to them
           </label>
           <div className="span2 row">
             <button className="primary" disabled={!valid || save.isPending}>

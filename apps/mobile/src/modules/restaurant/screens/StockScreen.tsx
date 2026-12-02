@@ -1,7 +1,7 @@
 // Stock (managers): ingredient stock at this outlet (low filter, adjust: purchase / count / waste / correction,
 // reorder level, recent movements), dish availability switches (the menu itself is edited on the desktop app),
 // wastage (an ingredient or a dish, with a reason; today's list) and the day-end count (stock becomes what was
-// counted; the variance is shown). Purchasing is desktop-only.
+// counted; the variance is shown), and deliveries from a central kitchen (receive). Purchasing is desktop-only.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, Switch, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -15,6 +15,7 @@ import { colors, space } from "../../../theme";
 import { FoodDot } from "../components";
 import { loadMenu, outletPrice } from "../menu";
 import { usePolling } from "../util";
+import { KitchenDeliveries } from "./KitchenDeliveries";
 
 const REASONS: StockReason[] = ["purchase", "count", "waste", "correction"];
 const reasonHelp: Record<StockReason, string> = {
@@ -32,10 +33,12 @@ const movementLabel: Record<IngredientMovement["reason"], string> = {
   kot_cancelled: "Returned (cancelled KOT)",
   production: "Made (prep)",
   production_use: "Used in prep",
+  transfer_out: "Sent to an outlet",
+  transfer_in: "From the central kitchen",
 };
 
-type Section = "ingredients" | "dishes" | "wastage" | "count";
-const SECTIONS: Section[] = ["ingredients", "dishes", "wastage", "count"];
+type Section = "ingredients" | "dishes" | "wastage" | "count" | "deliveries";
+const SECTIONS: Section[] = ["ingredients", "dishes", "wastage", "count", "deliveries"];
 
 export function StockScreen() {
   const { store } = useStore();
@@ -48,7 +51,7 @@ export function StockScreen() {
           options={SECTIONS}
           value={tab}
           onChange={setTab}
-          labels={{ ingredients: "Ingredients", dishes: "Dishes", wastage: "Wastage", count: "Day-end count" }}
+          labels={{ ingredients: "Ingredients", dishes: "Dishes", wastage: "Wastage", count: "Day-end count", deliveries: "Kitchen deliveries" }}
         />
       </View>
       {tab === "ingredients" ? (
@@ -57,8 +60,10 @@ export function StockScreen() {
         <Dishes sid={sid} businessId={store.businessId} />
       ) : tab === "wastage" ? (
         <Wastage sid={sid} businessId={store.businessId} />
-      ) : (
+      ) : tab === "count" ? (
         <Count sid={sid} />
+      ) : (
+        <KitchenDeliveries sid={sid} />
       )}
     </View>
   );

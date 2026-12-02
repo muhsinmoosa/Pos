@@ -14,6 +14,14 @@ import type {
   MenuItemInput,
   Production,
   PurchaseLineInput,
+  Indent,
+  IndentStatus,
+  KitchenRef,
+  KitchenTransfer,
+  QtyLineInput,
+  RestaurantCreditNote,
+  RestaurantRefund,
+  RestaurantRefundInput,
   RestaurantPurchaseOrder,
   Reservation,
   ReservationInput,
@@ -174,6 +182,18 @@ export class RestaurantClient {
   /** QR guest lines: accept (they can go to the kitchen) or reject (voided). */
   reviewGuestLines = (sid: string, id: string, r: { accept?: string[]; reject?: string[] }) =>
     this.request<RestaurantOrder>("POST", this.s(sid, `/orders/${id}/guest-lines`), r);
+  /**
+   * Refunds part or all of a paid bill as a credit note ("MAIN/CN/00001"): lines and quantities (their charges
+   * follow) or an amount. Reason required. The billing counter starts it; a manager or a manager's PIN approves (403
+   * without; 409 approvalPin when wrong). Audited; money back by method into the caller's shift; points earned on the
+   * refunded share are taken back. Nothing goes back to stock (the food was eaten). Online orders: the platform refunds.
+   */
+  refund = (sid: string, orderId: string, r: RestaurantRefundInput) =>
+    this.request<RestaurantRefund>("POST", this.s(sid, `/orders/${orderId}/refunds`), r);
+  /** A day's credit notes (date "" = today), or one order's. */
+  refunds = (sid: string, q?: { date?: string; orderId?: string }) => this.request<RestaurantRefund[]>("GET", this.s(sid, "/refunds", q));
+  /** A credit note with the seller's details, for printing. */
+  creditNote = (sid: string, id: string) => this.request<RestaurantCreditNote>("GET", this.s(sid, `/refunds/${id}`));
   /** The order with the seller's legal details, for printing the bill. */
   invoice = (sid: string, id: string) => this.request<RestaurantInvoice>("GET", this.s(sid, `/orders/${id}/invoice`));
   /**
@@ -221,6 +241,31 @@ export class RestaurantClient {
   /** Opens a dine-in order on the table (the reserved one when tableId is omitted). 409 if the table is busy. */
   seatReservation = (sid: string, id: string, tableId?: string) =>
     this.request<Reservation>("POST", this.s(sid, `/reservations/${id}/seat`), { tableId });
+
+  // Central kitchen. Outlet side (indents, receiving): core can_purchase. Kitchen side (review, dispatch): managers.
+  /** The business's central kitchens this outlet can ask. */
+  kitchens = (sid: string) => this.request<KitchenRef[]>("GET", this.s(sid, "/kitchens"));
+  /** outgoing: what this outlet asked for (default); incoming: asked of this central kitchen. */
+  indents = (sid: string, q?: { direction?: "outgoing" | "incoming"; status?: IndentStatus }) =>
+    this.request<Indent[]>("GET", this.s(sid, "/indents", q));
+  indent = (sid: string, id: string) => this.request<Indent>("GET", this.s(sid, `/indents/${id}`));
+  createIndent = (sid: string, i: { kitchenId: string; neededBy?: string; note?: string; lines: QtyLineInput[] }) =>
+    this.request<Indent>("POST", this.s(sid, "/indents"), i);
+  /** The kitchen: approve (lines = quantities it will send; omitted = as asked) or reject (reply required). */
+  reviewIndent = (sid: string, id: string, r: { approve: boolean; lines?: QtyLineInput[]; reply?: string }) =>
+    this.request<Indent>("POST", this.s(sid, `/indents/${id}/review`), r);
+  /** The outlet withdraws an indent not dispatched yet. */
+  cancelIndent = (sid: string, id: string) => this.request<Indent>("POST", this.s(sid, `/indents/${id}/cancel`));
+  /** incoming: to this outlet (default); outgoing: dispatched from this kitchen. */
+  kitchenTransfers = (sid: string, q?: { direction?: "outgoing" | "incoming"; status?: "dispatched" | "received" }) =>
+    this.request<KitchenTransfer[]>("GET", this.s(sid, "/kitchen-transfers", q));
+  kitchenTransfer = (sid: string, id: string) => this.request<KitchenTransfer>("GET", this.s(sid, `/kitchen-transfers/${id}`));
+  /** From this central kitchen: an approved indent (lines default to the approved quantities) or toStoreId + lines. Stock goes down now. */
+  dispatch = (sid: string, d: { indentId?: string; toStoreId?: string; note?: string; lines?: QtyLineInput[] }) =>
+    this.request<KitchenTransfer>("POST", this.s(sid, "/kitchen-transfers"), d);
+  /** What arrived (omitted lines arrived as sent); stock goes up; a different quantity is audited. */
+  receiveTransfer = (sid: string, id: string, r?: { lines?: QtyLineInput[]; note?: string }) =>
+    this.request<KitchenTransfer>("POST", this.s(sid, `/kitchen-transfers/${id}/receive`), r ?? {});
 
   // Buying ingredients (core can_purchase: managers, owners)
   purchaseOrders = (sid: string, status?: RestaurantPurchaseOrder["status"]) =>

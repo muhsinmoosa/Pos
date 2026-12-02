@@ -21,6 +21,7 @@ import {
   useOutlet,
 } from "./common";
 import { BillModal, BillView, MergeModal, MoveTableModal, PayModal, PrintBillButton, ReasonModal, SplitModal } from "./dialogs";
+import { CreditNotes, RefundModal } from "./refunds";
 import { isOffline, orderOf, restaurantOutbox, useRestaurantOutbox, type ActionEntry } from "./outbox";
 import { lineDetail, printKOTs } from "./print";
 
@@ -92,7 +93,7 @@ export function OrderScreenPage() {
   const [hi, setHi] = useState(0);
   const [flash, setFlash] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [modal, setModal] = useState<null | "bill" | "pay" | "move" | "cancel" | "split" | "merge" | "customer" | "reopen">(null);
+  const [modal, setModal] = useState<null | "bill" | "pay" | "move" | "cancel" | "split" | "merge" | "customer" | "reopen" | "refund">(null);
   const [course, setCourse] = useState(0);
   const [seat, setSeat] = useState(0);
   const [pick, setPick] = useState<{ item: MenuItem; quantity: number } | null>(null);
@@ -383,7 +384,13 @@ export function OrderScreenPage() {
             <BillView order={o} />
             <div className="row" style={{ justifyContent: "center", marginTop: 12 }}>
               {o.status === "paid" && <PrintBillButton order={o} className="primary" label="Reprint bill" />}
+              {o.status === "paid" && o.type !== "online" && perm.settle && o.refunded < o.total && (
+                <button className="danger" onClick={() => setModal("refund")} data-testid="refund">
+                  Refund…
+                </button>
+              )}
             </div>
+            <CreditNotes order={o} />
           </div>
         ) : (
           <>
@@ -775,6 +782,17 @@ export function OrderScreenPage() {
         )}
       </aside>
 
+      {modal === "refund" && (
+        <RefundModal
+          order={o}
+          onClose={() => setModal(null)}
+          onDone={(r) => {
+            setModal(null);
+            setFlash({ kind: "ok", text: `${r.creditNoteNo}: ${m(r.amount)} refunded${r.voucherCode ? ` (voucher ${r.voucherCode})` : ""}` });
+            api.restaurant.order(o.storeId, o.id).then(setOrder).catch(() => undefined);
+          }}
+        />
+      )}
       {modal === "bill" && <BillModal order={o} onClose={() => setModal(null)} onUpdated={setOrder} onPay={() => setModal("pay")} />}
       {modal === "pay" && (
         <PayModal
@@ -1013,7 +1031,7 @@ function withQueued(o: RestaurantOrder | undefined, queued: ActionEntry[], menu:
       id: c.id, storeId: create.storeId, number: 0, orderNo: "Not synced", type: c.type, channel: "pos", table: null, covers: c.covers ?? 0,
       status: "open", customerId: null, customer: { name: c.customer?.name ?? "", phone: c.customer?.phone ?? "", address: c.customer?.address ?? "", taxId: "", region: "" },
       note: c.note ?? "", discountBps: 0, subtotal: 0, discount: 0, tax: 0, chargesTotal: 0, charges: [], serviceChargeBps: 0, roundOff: 0, total: 0,
-      paid: 0, change: 0, tips: 0, pointsEarned: 0, balance: 0, invoiceNo: "", sellerRegion: "", placeOfSupply: "", interRegion: false,
+      paid: 0, change: 0, tips: 0, pointsEarned: 0, refunded: 0, refunds: [], balance: 0, invoiceNo: "", sellerRegion: "", placeOfSupply: "", interRegion: false,
       taxSummary: [], parentId: null, mergedInto: null, checks: [], pendingGuestLines: 0, cancelReason: "", waiterName: "", lines: [], kots: [],
       payments: [], online: null, createdAt: create.queuedAt, billedAt: null, closedAt: null,
     };
@@ -1035,7 +1053,7 @@ function withQueued(o: RestaurantOrder | undefined, queued: ActionEntry[], menu:
         id: l.id, itemId: l.itemId, variantId: l.variantId ?? null, name: (it?.name ?? "Item") + (variant ? ` (${variant.name})` : ""),
         station: it?.station ?? "kitchen", quantity: l.quantity, unitPrice, taxRateBps: 0, taxCode: "", note: l.note ?? "", modifiers: mods,
         parts: [], course: l.course ?? 0, seat: l.seat ?? 0, guest: false, accepted: true, amount, discount: 0, taxable: amount, tax: 0, total: amount,
-        taxComponents: [], kotId: null, kotNumber: null, voided: false, voidReason: "",
+        taxComponents: [], kotId: null, kotNumber: null, voided: false, voidReason: "", refundedQuantity: 0,
       });
     }
     if (a.kind === "kot") for (const l of lines) if (!l.kotId && !l.voided && (!a.course || l.course === a.course)) l.kotId = "queued";

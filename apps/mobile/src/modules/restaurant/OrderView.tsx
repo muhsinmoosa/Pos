@@ -32,6 +32,7 @@ import { isApprovalCancelled, useApproval } from "../../approval";
 import { CustomerPicker } from "../../CustomerPicker";
 import { QrView } from "../../QrView";
 import { Badge, Button, Center, H2, Loading, Muted, Row, s } from "../../ui";
+import { RefundSheet } from "./RefundSheet";
 import { colors, radius, space } from "../../theme";
 import {
   choiceDetail,
@@ -284,6 +285,7 @@ export function OrderView({
   const [last, setLast] = useState({ course: 0, seat: 0 });
   const [cartOpen, setCartOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [refunding, setRefunding] = useState(false);
   const [paying, setPaying] = useState(false);
   const [moving, setMoving] = useState<FloorTable[] | null>(null);
   const [picking, setPicking] = useState(false);
@@ -967,6 +969,24 @@ export function OrderView({
           variant="secondary"
           loading={busy === "receipt"}
           onPress={() => (order.customerId ? sendBill() : setPrompt({ kind: "phone" }))}
+        />
+        {order.refunds.map((r) => (
+          <Muted key={r.id}>
+            {r.creditNoteNo} · {m(r.amount)} refunded · {r.reason}
+          </Muted>
+        ))}
+        {mayDiscount && order.refunded < order.total ? (
+          <Button title="Refund…" variant="danger" onPress={() => setRefunding(true)} />
+        ) : null}
+        <RefundSheet
+          order={order}
+          visible={refunding}
+          onClose={() => setRefunding(false)}
+          onDone={(r) => {
+            setRefunding(false);
+            Alert.alert(r.creditNoteNo, `${m(r.amount)} refunded${r.voucherCode ? ` · voucher ${r.voucherCode}` : ""}`);
+            load();
+          }}
         />
         {onClosed ? <Button big title="Done" onPress={onClosed} /> : null}
       </View>

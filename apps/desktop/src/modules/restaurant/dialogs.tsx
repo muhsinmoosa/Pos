@@ -10,7 +10,7 @@ import { ApprovalCancelled, useApproval } from "../../lib/approval";
 import { dateTime, pct, qty } from "../../lib/format";
 import { showOnCustomerDisplay } from "../../lib/hardware/display";
 import { orderPlace, payLabel, pctToBps, typeLabel, useOutlet } from "./common";
-import { billLines, printBill } from "./print";
+import { billLines, printBill, sellerLines } from "./print";
 
 /** Asks for a reason (void a sent item, cancel an order, reject an online order). */
 export function ReasonModal({
@@ -73,21 +73,29 @@ export function ReasonModal({
   );
 }
 
-/** On-screen bill: lines with options, discount, charges, tax by component, round-off, totals and payments (server numbers). */
+/**
+ * On-screen bill: the seller's header as printed (legal name, address, tax ID, food licence), lines with options,
+ * discount, charges, tax by component, round-off, totals and payments (server numbers).
+ */
 export function BillView({ order: o, onRemoveService }: { order: RestaurantOrder; onRemoveService?: () => void }) {
   const { m, store, pricesIncludeTax } = useOutlet();
   const inv = useQuery({
     queryKey: ["restaurant", "invoice", o.id, o.status, o.paid],
     queryFn: () => api.restaurant.invoice(o.storeId, o.id),
-    enabled: !!o.invoiceNo,
     staleTime: 10_000,
   });
   const e = inv.data?.eInvoice;
   const label = inv.data?.seller.taxIdLabel || "Tax ID";
+  const seller = inv.data && store ? sellerLines(inv.data.seller, store) : [];
   return (
     <div className="receipt" data-testid="bill-view">
       <div className="receipt-head">
         <strong>{store?.name}</strong>
+        {seller.map((l) => (
+          <div key={l} className="muted small" data-testid="bill-seller">
+            {l}
+          </div>
+        ))}
         <div>
           {o.invoiceNo ? `${o.invoiceNo} · ` : ""}
           {o.orderNo} · {typeLabel[o.type]} · {orderPlace(o)}

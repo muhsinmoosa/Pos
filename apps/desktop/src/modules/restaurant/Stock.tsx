@@ -226,6 +226,8 @@ const MOVE_LABEL: Record<string, string> = {
   kot_cancelled: "Returned (cancelled KOT)",
   production: "Made (production)",
   production_use: "Used in production",
+  transfer_out: "Sent to an outlet",
+  transfer_in: "From the central kitchen",
 };
 
 function MovementsDialog({ line, onClose }: { line: StockLine; onClose: () => void }) {
