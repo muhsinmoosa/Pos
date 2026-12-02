@@ -2,12 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { dateTime } from "../../lib/format";
+import { useSession } from "../../lib/session";
+import { printInvoice } from "./invoice";
+import { PrintDocButton } from "./InvoiceView";
 import { outbox, startOutboxSync, useOutbox } from "./outbox";
 
 /** Top-bar badge "N sales pending sync" and the review dialog; also starts the background outbox retry loop. */
 export function OutboxStatus() {
   const qc = useQueryClient();
   const pending = useOutbox();
+  const { store, business } = useSession();
   const [show, setShow] = useState(false);
 
   useEffect(() => {
@@ -47,6 +51,20 @@ export function OutboxStatus() {
                   <td>{p.attempts}</td>
                   <td>{p.failed ? <span className="error-text">Failed: {p.lastError}</span> : p.lastError ?? "Pending"}</td>
                   <td>
+                    {p.preview && (
+                      <PrintDocButton
+                        className="small"
+                        label="Receipt"
+                        print={() =>
+                          printInvoice(p.preview!, {
+                            pending: true,
+                            timezone: store?.timezone,
+                            storePhone: store?.phone,
+                            footer: business?.receiptFooter,
+                          })
+                        }
+                      />
+                    )}{" "}
                     {p.failed && (
                       <button className="danger small" onClick={() => confirm("Discard this sale?") && outbox.discard(p.sale.id)}>
                         Discard

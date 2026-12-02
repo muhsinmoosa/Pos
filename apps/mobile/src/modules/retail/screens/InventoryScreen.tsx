@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { AdjustmentReason, InventoryItem, StockMovement } from "@pos/api-client";
 import { api } from "../../../api";
@@ -11,11 +11,21 @@ import { Badge, Button, Chips, Field, H2, Muted, Row, s } from "../../../ui";
 import { colors, space } from "../../../theme";
 
 const PAGE = 50;
-const REASONS: AdjustmentReason[] = ["receive", "count", "damage", "return", "correction"];
+const REASONS: AdjustmentReason[] = ["receive", "count", "damage", "expired", "return", "correction"];
+
+/** Inventory's other pages (stack routes under app/(main)/inventory/). */
+const PAGES = [
+  { title: "Expiry", path: "/inventory/expiry" },
+  { title: "Stock counts", path: "/inventory/counts" },
+  { title: "Transfers in", path: "/inventory/transfers" },
+  { title: "Receive goods", path: "/inventory/receive" },
+  { title: "Reorder", path: "/inventory/reorder" },
+] as const;
 const reasonHelp: Record<AdjustmentReason, string> = {
   receive: "Stock delivered — quantity is added.",
   count: "Physical count — stock is set to the quantity you counted.",
-  damage: "Damaged/expired — quantity is removed.",
+  damage: "Damaged — quantity is removed.",
+  expired: "Expired — quantity is written off (batches: use Expiry to pick the batch).",
   return: "Customer/supplier return into stock — quantity is added.",
   correction: "Fix a mistake — enter a positive or negative change.",
 };
@@ -62,6 +72,11 @@ export function InventoryScreen() {
         keyExtractor={(x) => x.product.id}
         ListHeaderComponent={
           <View style={{ padding: space.md, gap: space.sm }}>
+            <View style={s.chips}>
+              {PAGES.map((p) => (
+                <Button key={p.path} title={p.title} variant="secondary" onPress={() => router.push(p.path)} />
+              ))}
+            </View>
             <TextInput
               value={q}
               onChangeText={setQ}
@@ -97,6 +112,7 @@ export function InventoryScreen() {
                   <Text style={[s.body, { fontWeight: "600" }]}>{item.product.name}</Text>
                   <Muted>
                     {item.product.barcode || item.product.sku} · reorder at {formatQty(item.reorderLevel, item.product.unit)}
+                    {item.nextExpiry ? ` · expires ${item.nextExpiry}` : ""}
                   </Muted>
                 </View>
                 <View style={{ alignItems: "flex-end", gap: 4 }}>
@@ -133,6 +149,8 @@ function AdjustSheet({
   const [reason, setReason] = useState<AdjustmentReason>("receive");
   const [qty, setQty] = useState("");
   const [note, setNote] = useState("");
+  const [batchNo, setBatchNo] = useState("");
+  const [expiresOn, setExpiresOn] = useState("");
   const [reorder, setReorder] = useState("");
   const [busy, setBusy] = useState(false);
   const [movements, setMovements] = useState<StockMovement[]>([]);
@@ -142,6 +160,8 @@ function AdjustSheet({
     setReason("receive");
     setQty("");
     setNote("");
+    setBatchNo("");
+    setExpiresOn("");
     setReorder(String(item.reorderLevel));
     setMovements([]);
     api.retail.movements(store.id, item.product.id).then((m) => setMovements(m.slice(0, 20)), () => {});
@@ -150,7 +170,10 @@ function AdjustSheet({
   if (!item) return null;
   const unit = item.product.unit;
   const n = parseQty(qty);
-  const valid = Number.isFinite(n) && (reason === "correction" ? n !== 0 : reason === "count" ? n >= 0 : n > 0);
+  // Stock coming in to a batch-tracked product goes to a batch (number and expiry).
+  const batchIn = item.product.trackBatches && (reason === "receive" || reason === "return");
+  const badExpiry = batchIn && !!expiresOn.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(expiresOn.trim());
+  const valid = Number.isFinite(n) && (reason === "correction" ? n !== 0 : reason === "count" ? n >= 0 : n > 0) && !badExpiry;
 
   const save = async () => {
     setBusy(true);
@@ -158,10 +181,10 @@ function AdjustSheet({
       let change: number | undefined;
       let setTo: number | undefined;
       if (reason === "count") setTo = n;
-      else if (reason === "damage") change = -Math.abs(n);
+      else if (reason === "damage" || reason === "expired") change = -Math.abs(n);
       else if (reason === "correction") change = n;
       else change = Math.abs(n);
-      let updated = await api.retail.adjustStock(store.id, { productId: item.product.id, change, setTo, reason, note: note.trim() || undefined });
+      let updated = await api.retail.adjustStock(store.id, { productId: item.product.id, change, setTo, reason, note: note.trim() || undefined, ...(batchIn ? { batchNo: batchNo.trim() || undefined, expiresOn: expiresOn.trim() || null } : {}) });
       const r = parseQty(reorder);
       if (Number.isFinite(r) && r !== item.reorderLevel) {
         updated = await api.retail.updateStockSettings(store.id, item.product.id, { priceOverride: item.priceOverride, reorderLevel: r });
@@ -205,6 +228,17 @@ function AdjustSheet({
               onChangeText={setQty}
               keyboardType={reason === "correction" ? "numbers-and-punctuation" : "decimal-pad"}
             />
+            {batchIn ? (
+              <Row style={{ alignItems: "flex-start" }}>
+                <View style={{ flex: 1 }}>
+                  <Field label="Batch no." value={batchNo} onChangeText={setBatchNo} autoCapitalize="characters" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Field label="Expires on" value={expiresOn} onChangeText={setExpiresOn} placeholder="YYYY-MM-DD" />
+                </View>
+              </Row>
+            ) : null}
+            {badExpiry ? <Text style={{ color: colors.danger }}>Expiry as YYYY-MM-DD.</Text> : null}
             <Field label="Note" value={note} onChangeText={setNote} placeholder="Invoice no., supplier…" />
             <Field label={`Reorder level (${unit})`} value={reorder} onChangeText={setReorder} keyboardType="decimal-pad" />
             <Button title="Save adjustment" big onPress={save} loading={busy} disabled={!valid} />

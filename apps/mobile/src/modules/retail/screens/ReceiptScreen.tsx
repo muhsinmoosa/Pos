@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import { useSession } from "../../../session";
 import { getCurrentReceipt, printReceipt, shareReceiptPdf, shareReceiptText } from "../receipt";
 import { ReceiptView } from "../ReceiptView";
+import { SendBillButton } from "../SendBill";
 import { formatMoney } from "../../../format";
 import { showError } from "../../../errors";
 import { Button, Empty, H1, Row, s } from "../../../ui";
@@ -35,12 +36,15 @@ export function ReceiptScreen() {
           <H1>{formatMoney(r.change, currency)}</H1>
         </View>
       ) : null}
-      <ReceiptView r={r} store={store} business={business} />
+      <ReceiptView r={r} business={business} />
       <Row style={{ gap: space.sm }}>
-        <Button title="Share PDF" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptPdf(r, store, business))} />
-        <Button title="Share text" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptText(r, store, business))} />
-        <Button title="Print" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => printReceipt(r, store, business))} />
+        <Button title="Share PDF" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptPdf(r, business))} />
+        <Button title="Share text" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => shareReceiptText(r, business))} />
+        <Button title="Print" variant="secondary" style={{ flex: 1 }} disabled={busy} onPress={run(() => printReceipt(r, business))} />
       </Row>
+      {r.refId && !r.pending && r.kind === "invoice" ? (
+        <SendBillButton refId={r.refId} refNo={r.number} total={r.total} customerId={r.customerId} customerPhone={r.customerPhone} />
+      ) : null}
       <Button title="New sale" big onPress={() => router.back()} />
     </ScrollView>
   );

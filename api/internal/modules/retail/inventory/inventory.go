@@ -16,6 +16,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/business"
 	"github.com/muhsinmoosa/pos/api/internal/modules/retail/catalog"
 	"github.com/muhsinmoosa/pos/api/internal/modules/retail/perm"
+	"github.com/muhsinmoosa/pos/api/internal/modules/retail/stock"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
 )
 
@@ -34,20 +35,20 @@ type Item struct {
 	ReorderLevel  float64         `json:"reorderLevel"`
 	PriceOverride *int64          `json:"priceOverride"`
 	UpdatedAt     *time.Time      `json:"updatedAt"`
+	NextExpiry    *time.Time      `json:"nextExpiry"` // batch-tracked: the earliest expiry with stock
 }
 
-const itemSelect = `SELECT p.id, p.business_id, p.name, p.sku, p.barcode, p.category_id, p.unit, p.price, p.cost,
-	p.tax_rate_bps, p.active, p.created_at, p.updated_at,
-	COALESCE(i.quantity_milli, 0), COALESCE(i.reorder_milli, 0), i.price_override, i.updated_at
+const itemSelect = `SELECT ` + catalog.ProductCols + `,
+	COALESCE(i.quantity_milli, 0), COALESCE(i.reorder_milli, 0), i.price_override, i.updated_at,
+	(SELECT min(b.expires_on) FROM retail_batches b WHERE b.store_id = s.id AND b.product_id = p.id AND b.quantity_milli > 0)
 	FROM stores s JOIN retail_products p ON p.business_id = s.business_id AND NOT p.archived
 	LEFT JOIN retail_inventory i ON i.store_id = s.id AND i.product_id = p.id`
 
 func scanItem(row pgx.Row) (Item, error) {
 	var it Item
 	var q, r int64
-	p := &it.Product
-	err := row.Scan(&p.ID, &p.BusinessID, &p.Name, &p.SKU, &p.Barcode, &p.CategoryID, &p.Unit, &p.Price, &p.Cost,
-		&p.TaxRateBps, &p.Active, &p.CreatedAt, &p.UpdatedAt, &q, &r, &it.PriceOverride, &it.UpdatedAt)
+	var err error
+	it.Product, err = catalog.ScanProduct(row, &q, &r, &it.PriceOverride, &it.UpdatedAt, &it.NextExpiry)
 	it.Quantity, it.ReorderLevel = qty.FromMilli(q), qty.FromMilli(r)
 	return it, err
 }
@@ -117,11 +118,16 @@ type Adjustment struct {
 	ProductID string   `json:"productId"`
 	Change    *float64 `json:"change"` // + received, − damaged…
 	SetTo     *float64 `json:"setTo"`  // a stock count: the new level
-	Reason    string   `json:"reason"` // receive | count | damage | return | correction
+	Reason    string   `json:"reason"` // receive | count | damage | expired | return | correction
 	Note      string   `json:"note"`
+	// Batch-tracked products: stock received goes to the batch named here (created when new); stock taken out
+	// comes from BatchID (an expired batch written off), else first expiry first.
+	BatchID   string  `json:"batchId"`
+	BatchNo   string  `json:"batchNo"`
+	ExpiresOn *string `json:"expiresOn"` // YYYY-MM-DD
 }
 
-var reasons = map[string]bool{"receive": true, "count": true, "damage": true, "return": true, "correction": true}
+var reasons = map[string]bool{"receive": true, "count": true, "damage": true, "expired": true, "return": true, "correction": true}
 
 // Adjust changes a product's stock in a store and logs the movement.
 func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustment) (Item, error) {
@@ -132,7 +138,21 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 		return Item{}, apperr.Invalidf("productId", "unknown product")
 	}
 	if !reasons[a.Reason] {
-		return Item{}, apperr.Invalidf("reason", "receive, count, damage, return or correction")
+		return Item{}, apperr.Invalidf("reason", "receive, count, damage, expired, return or correction")
+	}
+	if a.BatchID != "" && !apperr.IsUUID(a.BatchID) {
+		return Item{}, apperr.Invalidf("batchId", "unknown batch")
+	}
+	var expires *time.Time
+	if a.ExpiresOn != nil && *a.ExpiresOn != "" {
+		t, err := time.Parse("2006-01-02", *a.ExpiresOn)
+		if err != nil {
+			return Item{}, apperr.Invalidf("expiresOn", "YYYY-MM-DD")
+		}
+		expires = &t
+	}
+	if utf8.RuneCountInString(a.BatchNo) > 40 {
+		return Item{}, apperr.Invalidf("batchNo", "up to 40 characters")
 	}
 	if (a.Change == nil) == (a.SetTo == nil) {
 		return Item{}, apperr.Invalidf("change", "send either change or setTo")
@@ -146,8 +166,8 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 		if change, ok = qty.ToMilli(*a.Change); !ok || change == 0 {
 			return Item{}, apperr.Invalidf("change", "a non-zero number with up to 3 decimals")
 		}
-		if a.Reason == "damage" && change > 0 {
-			change = -change // damage always removes stock
+		if (a.Reason == "damage" || a.Reason == "expired") && change > 0 {
+			change = -change // damage and write-offs always remove stock
 		}
 	} else if setTo, ok = qty.ToMilli(*a.SetTo); !ok || setTo < 0 {
 		return Item{}, apperr.Invalidf("setTo", "0 or more, up to 3 decimals")
@@ -166,12 +186,13 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 			change = setTo - current
 		}
 		if change != 0 {
-			if _, err := tx.Exec(ctx, `UPDATE retail_inventory SET quantity_milli = quantity_milli + $3, updated_at = now()
-				WHERE store_id = $1 AND product_id = $2`, storeID, a.ProductID, change); err != nil {
+			businessID, err := s.biz.StoreBusiness(ctx, storeID)
+			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO retail_stock_movements (store_id, product_id, change_milli, reason, note, user_id)
-				VALUES ($1, $2, $3, $4, $5, $6)`, storeID, a.ProductID, change, a.Reason, strings.TrimSpace(a.Note), userID); err != nil {
+			if _, err := stock.Apply(ctx, tx, stock.Move{StoreID: storeID, BusinessID: businessID, ProductID: a.ProductID, Change: change,
+				Reason: a.Reason, Note: a.Note, UserID: userID, BatchID: a.BatchID, BatchNo: a.BatchNo, ExpiresOn: expires,
+				ExpiredPolicy: "warn"}); err != nil {
 				return err
 			}
 		}
@@ -250,6 +271,9 @@ type Movement struct {
 	Reason    string    `json:"reason"`
 	Note      string    `json:"note"`
 	SaleID    *string   `json:"saleId"`
+	RefType   string    `json:"refType"` // grn, purchase_return, count, transfer, refund
+	RefID     *string   `json:"refId"`
+	BatchID   *string   `json:"batchId"`
 	UserID    string    `json:"userId"`
 	CreatedAt time.Time `json:"createdAt"`
 }
@@ -262,7 +286,7 @@ func (s *Service) Movements(ctx context.Context, userID, storeID, productID stri
 	if !apperr.IsUUID(productID) {
 		return nil, apperr.ErrNotFound
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, product_id, change_milli, reason, note, sale_id, user_id, created_at
+	rows, err := s.pool.Query(ctx, `SELECT id, product_id, change_milli, reason, note, sale_id, ref_type, ref_id, batch_id, user_id, created_at
 		FROM retail_stock_movements WHERE store_id = $1 AND product_id = $2 ORDER BY created_at DESC LIMIT 200`, storeID, productID)
 	if err != nil {
 		return nil, err
@@ -272,7 +296,7 @@ func (s *Service) Movements(ctx context.Context, userID, storeID, productID stri
 	for rows.Next() {
 		var m Movement
 		var change int64
-		if err := rows.Scan(&m.ID, &m.ProductID, &change, &m.Reason, &m.Note, &m.SaleID, &m.UserID, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.ProductID, &change, &m.Reason, &m.Note, &m.SaleID, &m.RefType, &m.RefID, &m.BatchID, &m.UserID, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		m.Change = qty.FromMilli(change)

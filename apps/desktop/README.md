@@ -141,9 +141,9 @@ module-specific: it builds routes and nav with `visiblePages(business.modules, c
 
 | Module | Page | Who |
 | --- | --- | --- |
-| retail | Register, Sales | cashier, manager, owner/admin |
-| retail | Inventory, Reports | manager, owner/admin |
-| retail | Products | owner/admin |
+| retail | Register (customers, quotes, held bills, packs, scale labels, variants), Sales (refunds, exchanges, invoices), Stock counts | cashier, manager, owner/admin |
+| retail | Inventory (batches, expiry), Transfers, Purchasing (orders, goods received, returns, reorder), Reports | manager, owner/admin |
+| retail | Products (packs, variants, labels), Promotions & price lists, Retail settings tab | owner/admin |
 | restaurant | Floor, Orders, Online orders (+ the order screen) | waiter, biller, manager, owner/admin |
 | restaurant | Kitchen display | kitchen, manager, owner/admin |
 | restaurant | Stock (ingredients, dish availability, tables), Reports, Online settings | manager, owner/admin (online connections: owner/admin) |

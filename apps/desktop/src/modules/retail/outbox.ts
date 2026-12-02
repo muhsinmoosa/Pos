@@ -15,6 +15,8 @@ export interface OutboxEntry {
   lastError?: string;
   /** Set when the server rejected the sale for good. */
   failed?: boolean;
+  /** What the till printed (its own estimate, no server snapshot), so the receipt can be printed again. */
+  preview?: Sale;
 }
 
 const KEY = "pos.outbox";
@@ -36,9 +38,9 @@ window.addEventListener("storage", (e) => {
 
 export const outbox = {
   all: () => entries,
-  enqueue(storeId: string, sale: SaleInput, error?: string) {
+  enqueue(storeId: string, sale: SaleInput, error?: string, preview?: Sale) {
     if (entries.some((e) => e.sale.id === sale.id)) return;
-    set([...entries, { storeId, sale, queuedAt: new Date().toISOString(), attempts: 1, lastError: error }]);
+    set([...entries, { storeId, sale, queuedAt: new Date().toISOString(), attempts: 1, lastError: error, preview }]);
   },
   discard(id: string) {
     set(entries.filter((e) => e.sale.id !== id));

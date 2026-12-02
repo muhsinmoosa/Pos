@@ -12,7 +12,7 @@ import { colors, space } from "../../../theme";
 
 const PAGE = 30;
 
-const statusTone = { completed: "success", refunded: "danger", partially_refunded: "warning" } as const;
+const statusTone = { completed: "success", refunded: "danger", partially_refunded: "warning", quote: "neutral" } as const;
 
 export function SalesScreen() {
   const { store, currency } = useStore();

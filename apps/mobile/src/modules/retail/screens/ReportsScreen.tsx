@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, View } from "react-native";
-import type { RetailDailyReport, PaymentMethod } from "@pos/api-client";
+import type { RetailDailyReport, RetailPaymentMethod } from "@pos/api-client";
 import { api } from "../../../api";
 import { useStore } from "../../../session";
 import { formatMoney, formatQty, localDate, shiftDate } from "../../../format";
@@ -63,12 +63,15 @@ export function ReportsScreen() {
           </View>
           <Card style={{ gap: space.sm }}>
             <H2>By payment method</H2>
-            {(Object.keys(report.byMethod) as PaymentMethod[]).map((k) => (
+            {(Object.keys(report.byMethod) as RetailPaymentMethod[]).map((k) => (
               <Row key={k} style={{ justifyContent: "space-between" }}>
                 <Text style={s.body}>{paymentLabel(k)}</Text>
                 <Text style={s.body}>{m(report.byMethod[k] ?? 0)}</Text>
               </Row>
             ))}
+            {report.byMethod.account || report.byMethod.exchange ? (
+              <Muted>On account is owed by customers (not taken in); exchange credit was paid with returned items.</Muted>
+            ) : null}
           </Card>
           <Card style={{ gap: space.sm }}>
             <H2>Top products</H2>

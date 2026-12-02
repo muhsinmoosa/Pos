@@ -8,7 +8,7 @@ import { productToInput } from "../products";
 import { formatMoney } from "../../../format";
 import { errorMessage, isPlanLimit, planLimitMessage, showError } from "../../../errors";
 import { UpgradeNotice, UsageBadge } from "../../../UpgradeNotice";
-import { Button, Chips, Muted, Row, s } from "../../../ui";
+import { Badge, Button, Chips, Muted, Row, s } from "../../../ui";
 import { colors, space } from "../../../theme";
 
 const PAGE = 50;
@@ -114,6 +114,12 @@ export function ProductsScreen() {
           <Row style={{ justifyContent: "space-between" }}>
             <View style={{ flex: 1 }}>
               <Text style={[s.body, { fontWeight: "600" }, !item.active && { color: colors.muted }]}>{item.name}</Text>
+              {item.hasVariants || item.variantOptions?.length || item.aboveMrp ? (
+                <Row>
+                  {item.hasVariants || item.variantOptions?.length ? <Badge text={`Variants: ${item.variantOptions.join(", ")}`} /> : null}
+                  {item.aboveMrp ? <Badge text="Above MRP" tone="warning" /> : null}
+                </Row>
+              ) : null}
               <Muted>
                 {formatMoney(item.price, currency)}
                 {item.unit !== "each" ? `/${item.unit}` : ""}

@@ -51,11 +51,33 @@ The architecture overview is in the root `README.md`.
 ### Modules (`internal/modules/<id>`)
 - `retail`: supermarkets, groceries and shops. Role cashier; limit `retail.active_products` (Free 100).
   - `catalog`: categories and products; delete = archive; `StoreCatalog` is the till's view (`updatedSince` includes changes).
-  - `inventory`: stock per store in thousandths, adjustments with `retail_stock_movements`, store price, reorder level.
+    - Products: core tax rate (`taxRateId`, else the legacy `taxRateBps`), `taxCode` (HSN/SAC), MRP (`aboveMrp`), PLU,
+      `trackBatches`, extra barcodes and packs (`retail_product_barcodes`: pack size, own price), variants (a parent
+      with `variant_options` isn't sold; variants have `parent_id` + `attributes`).
+    - `Resolve` / `scan`: a code is a product barcode or SKU, a pack barcode, or a weighing-scale label.
+    - `promotions.go`: promotions (applied by `promo`) and price lists, a customer's list in `retail_customer_price_lists`.
+  - `settings`: per-business retail settings (discount approval threshold, scale label format, near-expiry days,
+    expired policy) and the EAN-13 scale label decoder.
+  - `stock`: `Apply` changes stock, logs the movement and keeps batches (in: by batch number/expiry; out: first
+    expiry first, expired only when the policy allows); `Next` numbers every store document series.
+  - `promo`: pure promotion engine (buy X get Y, slabs, discounts, bundles; schedules, coupons; one per line, best first).
+  - `inventory`: stock per store in thousandths, adjustments (batch aware), store price, reorder level; `batches.go`
+    (expiry report), `counts.go` (count sessions, variance at cost, apply), `transfers.go` (send, receive, cancel).
+  - `purchasing`: purchase orders, goods received (tax-exclusive bills, landed cost with charges → product and batch
+    cost, `PostSupplier` bill), purchase returns (debit notes), reorder suggestions → draft order. Core `can_purchase`.
   - `sales`:
-    - Sales use client UUIDs and are idempotent. Prices come from the server, and only cash may be overpaid.
-    - Numbering per store lives in `retail_store_counters`. Stock may go negative.
-    - Refunds are partial, with cumulative shares. The daily report uses the store's timezone.
+    - Sales use client UUIDs and are idempotent. `price` works out a sale on the server (price list, store price,
+      packs, scale labels, promotions, line and bill discounts, tax per line by place of supply, round-off); sales,
+      `sales/quote` and exchanges share it. Only cash may be overpaid.
+    - Lines store taxable, tax and components; sales store the seller snapshot, customer, place of supply.
+    - Payments: `account` (ChargeCustomer), `points`, `voucher`, card/UPI intents, all with `RecordPayment`; points
+      earned on money spent. Discounts above the threshold need `Approve` + `Audit`. After commit: `SendReceipt`
+      and `RegisterEInvoice`.
+    - Numbering per store lives in `retail_store_counters`. Stock may go negative (expired batches excepted).
+    - Refunds are credit notes (`R` series) through `Approve` + `Audit`, with cumulative shares; the last one gives the
+      round-off back; to account, points, voucher or store credit. Exchanges = refund + sale in one transaction.
+    - Held bills (`retail_held_bills`) are per store; recall deletes. `documents.go` implements `module.Reporter`
+      and `module.DocumentFinder`. The daily report uses the store's timezone.
   - `perm` holds the relation names.
 - `restaurant`: restaurants ("hotels" in South Asian usage; ADR 0002). Roles waiter, kitchen, biller; limit
   `restaurant.menu_items` (Free 100 active dishes); a store is an outlet.
@@ -138,11 +160,15 @@ Core:
 - Payments: `POST /stores/:sid/payments` (upi | card), `GET …/payments/:pid` (polls the terminal), `POST …/:pid/confirm` (UPI), `POST …/:pid/cancel`
 
 Retail (`/businesses/:bid/retail`, `/stores/:sid/retail`):
-- `categories`, `products` (CRUD)
-- `catalog`
-- `inventory`, `inventory/adjustments`, `inventory/:pid`, `inventory/:pid/movements`
-- `sales`, `sales/:id`, `sales/:id/refunds`
-- `reports/daily`
+- Business: `categories`, `products` (CRUD; `parentId` filter), `settings`, `promotions` (CRUD), `price-lists` (CRUD),
+  `customers/:cid/price-list`
+- Till: `catalog` (`barcode` matches packs, `parentId`), `scan?code=`, `sales` (`customerId` filter), `sales/quote`,
+  `sales/:id`, `sales/:id/refunds`, `exchanges`, `held-bills`, `held-bills/:hid/recall`, `reports/daily`
+- Stock: `inventory`, `inventory/adjustments`, `inventory/:pid`, `inventory/:pid/movements`, `batches` (`status`
+  near_expiry | expired), `counts`, `counts/:cid`, `/items`, `/apply`, `/cancel`, `transfers` (`direction`),
+  `transfers/:tid`, `/receive`, `/cancel`
+- Purchasing: `purchase-orders`, `purchase-orders/:poid` (PUT drafts), `/status`, `grns`, `grns/:gid`,
+  `purchase-returns`, `purchase-returns/:rid`, `reorder`, `reorder/draft`
 
 Restaurant (`/businesses/:bid/restaurant`, `/stores/:sid/restaurant`):
 - Business: `categories`, `items` (with `recipe`), `ingredients` (CRUD)
