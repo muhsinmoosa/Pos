@@ -16,6 +16,11 @@ export type ModuleId = "retail" | "restaurant";
 export type StoreRole = "manager" | "cashier" | "waiter" | "kitchen" | "biller" | (string & {});
 /** "account" puts the amount on the customer's credit (khata); it needs a customer with a credit limit. */
 export type PaymentMethod = "cash" | "card" | "upi" | "other" | "account";
+/**
+ * Payment methods the core's growth helpers add (fold into PaymentMethod once the modules accept them):
+ * "points" pays with the customer's loyalty points (whole points); "voucher" with a gift voucher or store credit code.
+ */
+export type GrowthPaymentMethod = "points" | "voucher";
 
 export interface User {
   id: string;
@@ -213,11 +218,18 @@ export interface Customer {
   creditLimit: number;
   /** What they owe (> 0). */
   balance: number;
+  /** Loyalty points. */
+  points: number;
+  /** Agreed to bills and offers by WhatsApp/SMS. */
+  messageOptIn: boolean;
   archived: boolean;
   createdAt: string;
 }
 
-export type CustomerInput = Omit<Customer, "id" | "balance" | "createdAt" | "archived"> & { archived?: boolean };
+export type CustomerInput = Omit<Customer, "id" | "balance" | "points" | "messageOptIn" | "createdAt" | "archived"> & {
+  archived?: boolean;
+  messageOptIn?: boolean;
+};
 
 export interface LedgerEntry {
   id: number;
@@ -255,6 +267,8 @@ export interface ShiftReport extends Shift {
   sales: number;
   refunds: number;
   dues: number;
+  /** Gift vouchers sold. */
+  vouchers: number;
   payIns: number;
   payOuts: number;
   byMethod: { method: string; amount: number; count: number }[];
@@ -377,3 +391,182 @@ export interface Supplier {
 }
 
 export type SupplierInput = Omit<Supplier, "id" | "balance" | "createdAt" | "archived"> & { archived?: boolean };
+
+// ---- Growth: loyalty, vouchers, messages, e-invoices, accounting export, payments ----
+
+/** One point per spendPerPoint minor units spent; a point pays pointValue minor units. */
+export interface LoyaltySettings {
+  enabled: boolean;
+  spendPerPoint: number;
+  pointValue: number;
+  /** Fewest points used at once. */
+  minRedeem: number;
+  /** 0 = points never expire. */
+  expiryDays: number;
+}
+
+export interface MessagingSettings {
+  enabled: boolean;
+  channel: "whatsapp" | "sms";
+  /** Send the bill to opted-in customers after every sale. */
+  autoReceipt: boolean;
+}
+
+export interface EInvoiceSettings {
+  enabled: boolean;
+  /** India: the GST Suvidha Provider ("sandbox" in development). */
+  provider: string;
+  /** The business's API user at the provider. */
+  userName: string;
+  ewayBill: boolean;
+}
+
+/** Ledger names by role (sales, cash, upi, tax:CGST…); missing roles use the defaults. */
+export interface AccountingSettings {
+  company: string;
+  ledgers: Record<string, string>;
+}
+
+export interface PaymentSettings {
+  /** UPI ID for dynamic QR codes, e.g. kochimart@okaxis. */
+  upiVpa: string;
+  upiPayee: string;
+  /** Card terminal provider ("" = none). */
+  terminal: string;
+  terminalId: string;
+}
+
+export interface GrowthSettings {
+  loyalty: LoyaltySettings;
+  messaging: MessagingSettings;
+  einvoice: EInvoiceSettings;
+  accounting: AccountingSettings;
+  payments: PaymentSettings;
+  /** What this server offers. */
+  available: {
+    channels: string[];
+    einvoiceProviders: string[];
+    terminals: string[];
+    ledgerRoles: string[];
+    /** "in_irn" (India), "sa_zatca" (Saudi Arabia) or "" when the country has no built-in scheme. */
+    einvoiceKind: string;
+  };
+}
+
+export type GrowthSection = "loyalty" | "messaging" | "einvoice" | "accounting" | "payments";
+
+export interface PointsRecord {
+  id: number;
+  storeId: string | null;
+  kind: "earn" | "redeem" | "reverse" | "adjust" | "expire";
+  points: number;
+  balance: number;
+  amount: number;
+  expiresAt: string | null;
+  refModule: string;
+  refId: string;
+  refNo: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface Voucher {
+  id: string;
+  code: string;
+  kind: "gift" | "store_credit";
+  customerId: string | null;
+  customerName: string;
+  initial: number;
+  balance: number;
+  /** Paid for (vs given away). */
+  sold: boolean;
+  expiresAt: string | null;
+  voided: boolean;
+  storeId: string | null;
+  refModule: string;
+  refId: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface IssueVoucherInput {
+  storeId: string;
+  amount: number;
+  /** true: paid now by method; false: given away (needs a manager or approvalPin). */
+  sold: boolean;
+  method?: string;
+  customerId?: string;
+  /** A pre-printed card's code; generated when empty. */
+  code?: string;
+  validDays?: number;
+  note?: string;
+  approvalPin?: string;
+}
+
+export interface MessageTemplate {
+  key: "receipt" | "dues_reminder";
+  channel: "whatsapp" | "sms";
+  /** Text with {{placeholders}}: name, store, business, no, total, link, balance. */
+  body: string;
+  /** Approved WhatsApp template name; its parameters follow the placeholders in order. */
+  providerTemplate: string;
+  language: string;
+  custom: boolean;
+}
+
+export interface MessageRecord {
+  id: number;
+  storeId: string | null;
+  customerId: string | null;
+  channel: string;
+  provider: string;
+  recipient: string;
+  template: string;
+  body: string;
+  status: "sent" | "failed" | "skipped";
+  error: string;
+  providerId: string;
+  refModule: string;
+  refId: string;
+  createdAt: string;
+}
+
+export interface EInvoice {
+  id: number;
+  storeId: string | null;
+  module: string;
+  documentId: string;
+  documentNo: string;
+  kind: "in_irn" | "sa_zatca" | (string & {});
+  provider: string;
+  status: "generated" | "cancelled" | "failed";
+  irn: string;
+  ackNo: string;
+  ackDate: string | null;
+  /** Print this as a QR code on the invoice. */
+  signedQr: string;
+  ewayBillNo: string;
+  ewayBillDate: string | null;
+  ewayValidUntil: string | null;
+  error: string;
+  createdAt: string;
+}
+
+export interface PaymentIntent {
+  id: string;
+  storeId: string;
+  method: "upi" | "card";
+  provider: string;
+  amount: number;
+  currency: string;
+  status: "pending" | "succeeded" | "failed" | "cancelled";
+  refModule: string;
+  refId: string;
+  refNo: string;
+  /** upi://pay… — show it as a QR code (qrSvg / qrMatrix). */
+  link: string;
+  providerRef: string;
+  error: string;
+  usedBy: string;
+  createdAt: string;
+}
