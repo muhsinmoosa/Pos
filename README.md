@@ -5,7 +5,11 @@ permissions) and **modules** for each kind of business, which a business turns o
 
 * **retail**: point of sale for supermarkets, hypermarkets, groceries and shops.
 * **restaurant**: hotel (restaurant) ERP.
-  * Menu and recipes, ingredient stock, tables, KOT and a kitchen display, bills.
+  * Menu and recipes (variants, add-ons, combos, menus by time and channel), ingredient stock with purchasing,
+    prep production, wastage and day-end counts.
+  * Tables, reservations and waitlist, QR table ordering, courses, KOT and a kitchen display.
+  * Bills with tax components, service and packaging charges, tips, split checks and merged tables, offline order
+    taking.
   * Swiggy and Zomato orders through UrbanPiper, with dishes going "sold out" when their ingredients run out.
   * Research: [`muhsinmoosa/Hotel-erp`](https://github.com/muhsinmoosa/Hotel-erp); see
     [ADR 0002](docs/decisions/0002-restaurant-module-and-online-orders.md).

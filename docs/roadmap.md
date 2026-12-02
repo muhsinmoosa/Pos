@@ -16,7 +16,9 @@ gst.gov.in before building to them._
 * **Retail:** products (one barcode, unit, cost, tax), stock per store with a movement log, offline idempotent
   sales, split payments, partial refunds.
 * **Restaurant:** menu with recipes and food cost, ingredient stock, tables, KOT by station, kitchen display, bill
-  discount, split payments, Swiggy/Zomato through UrbanPiper.
+  discount, split payments, Swiggy/Zomato through UrbanPiper. Since this roadmap: Phase 1 integration (tax
+  components per line, customers and credit, invoice numbers, approvals, shifts, core reports), the Phase 3 table
+  below, and the growth payments (points, vouchers, UPI QR, card terminal, bill messages, e-invoices).
 
 ## Gaps
 
@@ -49,16 +51,16 @@ gst.gov.in before building to them._
 
 | Feature | Level |
 |---|---|
-| Add-on groups and variants (half/full, extra cheese), combos | T |
-| Split bill into separate checks, merge tables | T |
-| Service charge, packaging charge, tips | T / C |
-| Suppliers and purchases for ingredients (shared with retail purchasing) | T |
-| Semi-finished recipes (gravy used by several dishes), wastage report, day-end stock count | C |
-| Offline order taking | T |
-| Reservations and waitlist | C |
-| QR table ordering | C |
-| Courses (starters first, mains later) | C |
-| Menu by time of day or channel | C |
+| Add-on groups and variants (half/full, extra cheese), combos | T — **built:** variants with recipe scale, add-on groups with min/max, combos (KOT lists the parts, their recipes use stock), sent to online menus |
+| Split bill into separate checks, merge tables | T — **built:** split by items, equally or by seat (each check its own order and invoice number), merge orders |
+| Service charge, packaging charge, tips | T / C — **built:** outlet service charge (taxed at a chosen rate, removable per order), packaging per dish on takeaway/delivery, tips per payment |
+| Suppliers and purchases for ingredients (shared with retail purchasing) | T — **built:** purchase orders and goods received from core suppliers, cost updates, supplier ledger |
+| Semi-finished recipes (gravy used by several dishes), wastage report, day-end stock count | C — **built:** prep items with batch recipes and production entries, wastage with reasons and report, counts with variance |
+| Offline order taking | T — **built:** client IDs for orders, lines and KOT sends; desktop and mobile queue and replay |
+| Reservations and waitlist | C — **built** |
+| QR table ordering | C — **built:** per-table token, guest page served by the API, guest items wait for a waiter |
+| Courses (starters first, mains later) | C — **built:** course per line, "fire course N" |
+| Menu by time of day or channel | C — **built:** serving hours and channels per category and dish, used by the till, QR menu and online sync |
 
 ### Phase 4: growth
 
@@ -70,7 +72,7 @@ gst.gov.in before building to them._
 | Tally export, then Zoho Books/QuickBooks/Xero | T (India) — **built:** Tally XML vouchers with ledger mapping, journal CSV |
 | Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T — **built (desktop):** network/CUPS raw printing, drawer kick, Web Serial scale, second-screen display |
 | Owner dashboard on mobile with live sales and alerts | C — **built:** today/this week dashboard (alerts not yet) |
-| Central kitchen (indents, production, transfers), chain controls | D |
+| Central kitchen (indents, production, transfers), chain controls | D — not yet (per-outlet prep production is built) |
 | Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T — **core built:** UPI QR (cashier confirms), `Terminal` interface + sandbox (real providers not yet) |
 
 The core pieces are wired into the modules' payment flows through the helpers in [`modules.md`](modules.md#growth-helpers-what-a-module-calls-when-it-takes-money).

@@ -59,23 +59,41 @@ The architecture overview is in the root `README.md`.
   - `perm` holds the relation names.
 - `restaurant`: restaurants ("hotels" in South Asian usage; ADR 0002). Roles waiter, kitchen, biller; limit
   `restaurant.menu_items` (Free 100 active dishes); a store is an outlet.
-  - `menu.go`: categories, dishes (GST rate, veg/non-veg, station), recipes (ingredient quantity per portion), and
-    the outlet menu.
-    - Outlet menu: price override and on/off switch, `portionsLeft` from ingredient stock, `available`.
+  - `menu.go`: categories, dishes (core tax rate or legacy bps, tax code, veg/non-veg, station, packaging charge),
+    recipes (ingredient quantity per portion), and the outlet menu.
+    - Outlet menu: price override and on/off switch, `portionsLeft` from ingredient stock, serving hours
+      (`inWindow`) and channels, `available`. Combos are available as their parts allow.
     - `menuChanged` and `stockChanged` tell the online channels.
-  - `stock.go`: ingredients (business-wide); stock per outlet with `restaurant_stock_movements`; `consumeKOT`
-    deducts or returns recipe ingredients.
-  - `tables.go`: tables and the floor (each table with its running order).
+  - `options.go`: variants (price, recipe scale), add-on groups (min/max), combos (parts), channels and serving
+    hours per category and dish; `choose` prices a line's choice.
+  - `settings.go`: outlet billing rules (service charge %, its order types and tax rate, discount approval
+    threshold, QR ordering).
+  - `stock.go`: ingredients (business-wide, prep items with batch recipes); stock per outlet with
+    `restaurant_stock_movements`; `consumeKOT` deducts or returns recipe ingredients (scaled by variant, combo parts).
+  - `prep.go`: production of prep items, wastage with reasons (audited) and its report, day-end counts with variance.
+  - `purchasing.go`: purchase orders and goods received for ingredients from core suppliers (`can_purchase`);
+    receiving adds stock, sets costs and posts the bill with `PostSupplier`.
+  - `tables.go`: tables (with a QR token) and the floor (each table with its running order, guest lines, checks).
   - `orders.go`: one order flow for every channel (dine_in on a table, takeaway, delivery, online).
-    - Lines can be voided; sent lines need `can_void` and a reason. `recalc` takes the bill discount off each line
-      before GST.
-    - Bill (all lines sent or voided), reopen, split payments (only cash overpays). Cancel gives back the
-      ingredients of tickets the kitchen hadn't started.
+    - Lines (client IDs, variant, add-ons, course, seat) snapshot their tax rate and tax code. Voids of sent lines,
+      big discounts, cancel and reopen go through `biz.Approve` (manager PIN) and `biz.Audit`.
+    - Customers from the core (`customerId`): B2B bills, place of supply, "account" payments.
+    - Bill gives the invoice number (`next_invoice_no`). Payments: client IDs, tips, `RecordPayment` (shifts),
+      account, points, vouchers and payment intents; when paid, points are earned and (after the commit) the bill is
+      messaged and a B2B bill e-invoiced. Cancel gives back the ingredients of tickets the kitchen hadn't started.
     - Numbering lives in `restaurant_settings`, under a row lock.
     - The partial unique index `restaurant_orders_table_open_key` allows one running order per table.
-  - `kot.go`: sending a KOT makes one ticket per station and deducts ingredients. The kitchen display moves
-    tickets new → preparing → ready → served, forward only. When every ticket of an online order is ready, the
-    platform is told.
+  - `billing.go`: `recalc` stores per line the discount share, taxable, tax and components (`tax.Compute`,
+    inter-region by the customer's region), the packaging and service charges (`restaurant_order_charges`) and the
+    round-off. Paid orders are never recomputed.
+  - `split.go`: split into checks (items, equal, seat; each its own order with `parent_id`) and merge orders.
+  - `documents.go`: `module.Reporter` and `module.DocumentFinder` (paid orders as invoices).
+  - `qr.go`, `guestpage.go`: QR table ordering (public routes, a dependency-free guest page); guest lines wait for
+    a waiter's accept.
+  - `reservations.go`: reservations and waitlist; seating opens a dine-in order.
+  - `kot.go`: sending a KOT makes one ticket per station and course (only accepted lines; a `requestId` makes
+    retries no-ops) and deducts ingredients. The kitchen display moves tickets new → preparing → ready → served,
+    forward only. When every ticket of an online order is ready, the platform is told.
   - `online_orders.go`: implements `online.Restaurant`.
     - A provider order becomes a restaurant order of type `online`; resending it is idempotent.
     - `SetOnlineStatus`: accept sends the KOTs; then ready, dispatched, completed (paid online); cancel needs a
@@ -130,14 +148,19 @@ Restaurant (`/businesses/:bid/restaurant`, `/stores/:sid/restaurant`):
 - Business: `categories`, `items` (with `recipe`), `ingredients` (CRUD)
 - Outlet menu, tables and floor: `menu`, `menu/:iid` (on/off, price), `tables`, `tables/:tid`, `floor`
 - Orders:
-  - `orders` (GET filters: `status` incl. `running`, `type`, `date`, `q`; POST to open one), `orders/:oid`
-  - actions `/lines`, `/lines/:lid/void`, `/kot`, `/move`, `/bill`, `/reopen`, `/payments`, `/cancel`, `/online-status`
+  - `orders` (GET filters: `status` incl. `running`, `type`, `date`, `q`; POST to open one), `orders/:oid`, `orders/:oid/invoice`
+  - actions `/lines`, `/lines/:lid/void`, `/kot` (`course`, `requestId`), `/move`, `/bill`, `/reopen`, `/payments`,
+    `/cancel`, `/customer`, `/service-charge`, `/split`, `/merge`, `/guest-lines`, `/online-status`
+- Outlet: `settings` (GET, PUT), `tables/:tid/qr`, `reservations[/:rid]`, `reservations/:rid/seat`
+- Purchasing: `purchase-orders[/:pid]`, `purchase-orders/:pid/cancel`, `goods-receipts[/:gid]`
+- Prep and stock: `production`, `wastage`, `stock-counts[/:cid]`, `reports/wastage`
 - Kitchen: `kots` (filters `status`, `station`), `kots/:kid/status`
 - Stock and reports: `stock`, `stock/adjustments`, `stock/:gid/movements`, `reports/daily`
 - Online ordering:
   - `online/providers`, `online/connections[/:provider]` (PUT, DELETE, `/menu-sync`, `/store-status`, `/jobs`, `/jobs/retry`)
   - `online/items[/:iid]`, `online/simulate`
   - Public: `POST /public/restaurant/online/:cid/webhook/:token`
+- QR ordering (public): `GET /public/restaurant/qr/:token` (guest page), `GET …/menu`, `GET|POST …/order`
 
 Keep `../packages/api-client/src` in step: `client.ts` (core), `<module>.ts` and `<module>-types.ts`.
 
