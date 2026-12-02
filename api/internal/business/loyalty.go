@@ -24,6 +24,8 @@ type PointsEntry struct {
 	RefID     string // the sale/order (or refund) ID
 	RefNo     string // its number, for the statement
 	Note      string
+	OrigRefID string // reversals: the sale whose points they undo (set by RefundPoints)
+	undoes    string // reversals: "earn" or "redeem"
 }
 
 type PointsRecord struct {
@@ -75,9 +77,9 @@ func (s *Service) addPoints(ctx context.Context, tx pgx.Tx, businessID, customer
 		remaining = points
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO loyalty_ledger (business_id, customer_id, store_id, kind, points, balance, amount, remaining,
-		expires_at, ref_module, ref_id, ref_no, note, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		expires_at, ref_module, ref_id, ref_no, note, created_by, orig_ref_id, undoes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		businessID, customerID, nullable(e.StoreID), kind, points, balance+points, amount, remaining, expires, e.RefModule, e.RefID,
-		e.RefNo, e.Note, nullable(e.UserID)); err != nil {
+		e.RefNo, e.Note, nullable(e.UserID), e.OrigRefID, e.undoes); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE customers SET points = points + $2, updated_at = now() WHERE id = $1`, customerID, points); err != nil {
@@ -185,31 +187,47 @@ func (s *Service) RefundPoints(ctx context.Context, tx pgx.Tx, businessID, custo
 		Scan(&earned, &earnSpend, &redeemed, &redeemAmount); err != nil {
 		return err
 	}
+	// What earlier refunds of the same sale already undid: taken (points < 0) for their spend, given back
+	// (points > 0) for their redeemed money. amount holds −spend / −redeemed money.
+	var takenBefore, spendBefore, givenBefore, redeemedBefore int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(-sum(points) FILTER (WHERE undoes = 'earn'), 0), COALESCE(-sum(amount) FILTER (WHERE undoes = 'earn'), 0),
+		COALESCE(sum(points) FILTER (WHERE undoes = 'redeem'), 0), COALESCE(-sum(amount) FILTER (WHERE undoes = 'redeem'), 0)
+		FROM loyalty_ledger WHERE customer_id = $1 AND kind = 'reverse' AND ref_module = $2 AND orig_ref_id = $3`,
+		customerID, r.RefModule, r.OrigRefID).Scan(&takenBefore, &spendBefore, &givenBefore, &redeemedBefore); err != nil {
+		return err
+	}
 	balance, err := s.lockPoints(ctx, tx, businessID, customerID)
 	if err != nil {
 		return err
 	}
+	r.PointsEntry.OrigRefID = r.OrigRefID
 	if r.Redeemed > 0 && redeemAmount > 0 {
-		back := redeemed * min(r.Redeemed, redeemAmount) / redeemAmount
+		back := max(redeemed*min(redeemedBefore+r.Redeemed, redeemAmount)/redeemAmount-givenBefore, 0)
+		g, err := s.growth(ctx, tx, businessID)
+		if err != nil {
+			return err
+		}
+		var expires *time.Time
 		if back > 0 {
-			g, err := s.growth(ctx, tx, businessID)
-			if err != nil {
-				return err
-			}
-			if balance, err = s.addPoints(ctx, tx, businessID, customerID, balance, "reverse", back, -r.Redeemed, g.Loyalty.expiry(), r.PointsEntry); err != nil {
-				return err
-			}
+			expires = g.Loyalty.expiry()
+		}
+		e := r.PointsEntry
+		e.undoes = "redeem"
+		if balance, err = s.addPoints(ctx, tx, businessID, customerID, balance, "reverse", back, -r.Redeemed, expires, e); err != nil {
+			return err
 		}
 	}
 	if r.Spend > 0 && earnSpend > 0 {
-		take := min(earned*min(r.Spend, earnSpend)/earnSpend, balance)
+		take := max(min(earned*min(spendBefore+r.Spend, earnSpend)/earnSpend-takenBefore, balance), 0)
 		if take > 0 {
 			if err := usePoints(ctx, tx, customerID, take); err != nil {
 				return err
 			}
-			if _, err := s.addPoints(ctx, tx, businessID, customerID, balance, "reverse", -take, -r.Spend, nil, r.PointsEntry); err != nil {
-				return err
-			}
+		}
+		e := r.PointsEntry
+		e.undoes = "earn"
+		if _, err := s.addPoints(ctx, tx, businessID, customerID, balance, "reverse", -take, -r.Spend, nil, e); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -230,7 +248,7 @@ func (s *Service) Points(ctx context.Context, userID, businessID, customerID str
 		return 0, nil, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id, store_id, kind, points, balance, amount, expires_at, ref_module, ref_id, ref_no, note, created_at
-		FROM loyalty_ledger WHERE customer_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3`, customerID, limit, offset)
+		FROM loyalty_ledger WHERE customer_id = $1 AND points <> 0 ORDER BY id DESC LIMIT $2 OFFSET $3`, customerID, limit, offset)
 	if err != nil {
 		return 0, nil, err
 	}

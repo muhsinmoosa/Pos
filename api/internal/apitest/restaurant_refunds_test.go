@@ -120,8 +120,8 @@ func TestRestaurantRefunds(t *testing.T) {
 	}
 	var c struct{ Points int64 }
 	e.must(200, f.owner, "GET", BZ+"/customers/"+cu.ID, nil, &c)
-	// 4 earned; each refund takes back its share rounded down (core RefundPoints): 1 + 2.
-	if c.Points != 1 {
+	// 4 earned; the two refunds together take back exactly what the bill earned (1, then the cumulative rest: 3).
+	if c.Points != 0 {
 		t.Fatalf("points after the refunds = %d", c.Points)
 	}
 
