@@ -9,8 +9,8 @@ import (
 
 type rRefund struct {
 	ID, OrderID, CreditNoteNo, InvoiceNo, Method, VoucherCode, Reason, ApproverName string
-	Amount, Taxable, Tax, RoundOff                                                   int64
-	Lines                                                                            []struct {
+	Amount, Taxable, Tax, RoundOff                                                  int64
+	Lines                                                                           []struct {
 		LineID, ChargeKind *string
 		Quantity           float64
 		Amount, Tax        int64

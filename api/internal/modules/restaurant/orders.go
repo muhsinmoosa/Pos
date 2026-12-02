@@ -151,7 +151,7 @@ type Order struct {
 	PointsEarned      int64        `json:"pointsEarned"` // loyalty points the customer earned on it
 	Refunded          int64        `json:"refunded"`     // credit notes against this bill
 	Refunds           []RefundRef  `json:"refunds"`
-	Balance           int64        `json:"balance"`      // total − paid (≥ 0)
+	Balance           int64        `json:"balance"` // total − paid (≥ 0)
 	InvoiceNo         string       `json:"invoiceNo"`
 	SellerRegion      string       `json:"sellerRegion"`
 	PlaceOfSupply     string       `json:"placeOfSupply"`
