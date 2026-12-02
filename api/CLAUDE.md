@@ -89,7 +89,7 @@ The architecture overview is in the root `README.md`.
   - `options.go`: variants (price, recipe scale), add-on groups (min/max), combos (parts), channels and serving
     hours per category and dish; `choose` prices a line's choice.
   - `settings.go`: outlet billing rules (service charge %, its order types and tax rate, discount approval
-    threshold, QR ordering).
+    threshold, QR ordering) and the central kitchen flag.
   - `stock.go`: ingredients (business-wide, prep items with batch recipes); stock per outlet with
     `restaurant_stock_movements`; `consumeKOT` deducts or returns recipe ingredients (scaled by variant, combo parts).
   - `prep.go`: production of prep items, wastage with reasons (audited) and its report, day-end counts with variance.
@@ -109,7 +109,16 @@ The architecture overview is in the root `README.md`.
     inter-region by the customer's region), the packaging and service charges (`restaurant_order_charges`) and the
     round-off. Paid orders are never recomputed.
   - `split.go`: split into checks (items, equal, seat; each its own order with `parent_id`) and merge orders.
-  - `documents.go`: `module.Reporter` and `module.DocumentFinder` (paid orders as invoices).
+  - `refunds.go`: refunds of paid bills as credit notes (`MAIN/CN/00001`, `next_credit_note_no`): client UUIDs, lines
+    and quantities (charges follow in proportion) or an amount spread over the bill, cumulative shares (the last one
+    gives back what is left and the round-off). Billing counter + `Approve` (`can_void` or a manager's PIN) + `Audit`;
+    reason required; money back by method with `RecordPayment`, `CreditCustomer`, `RefundPoints`, `RefundToVoucher`,
+    `IssueStoreCredit`. No stock movement (food is eaten). Online orders are refunded by the platform.
+  - `kitchen.go`: central kitchen. Outlets raise indents (`can_purchase`), the kitchen reviews and dispatches
+    (`can_run_outlet`; production is the usual `Produce`), the outlet receives (`can_purchase`) with per-line
+    discrepancies (audited `restaurant.transfer_discrepancy`). Stock moves as `transfer_out` / `transfer_in`; each line
+    keeps the cost it left at (ingredient costs are business-wide).
+  - `documents.go`: `module.Reporter` and `module.DocumentFinder` (paid orders as invoices, refunds as credit notes).
   - `qr.go`, `guestpage.go`: QR table ordering (public routes, a dependency-free guest page); guest lines wait for
     a waiter's accept.
   - `reservations.go`: reservations and waitlist; seating opens a dine-in order.
@@ -121,6 +130,8 @@ The architecture overview is in the root `README.md`.
     - `SetOnlineStatus`: accept sends the KOTs; then ready, dispatched, completed (paid online); cancel needs a
       manager once accepted.
     - Provider-side updates (`ApplyStatus`, `ApplyRider`) only move orders forward.
+    - On completion, a platform phone that matches one customer (last 10 digits) earns them points
+      (`loyalty_customer_id`; the bill stays the platform's).
   - `online/`: online ordering, ported from branch `ccr-40fa8756-wl09t7`; on with `ONLINE_ORDERS_ENABLED=true`.
     - Providers behind the `Provider` interface: `UrbanPiper` and `Sandbox`.
     - One connection per outlet, with credentials sealed by AES-GCM (`ONLINE_ORDERS_SECRET`).
@@ -176,10 +187,13 @@ Restaurant (`/businesses/:bid/restaurant`, `/stores/:sid/restaurant`):
 - Orders:
   - `orders` (GET filters: `status` incl. `running`, `type`, `date`, `q`; POST to open one), `orders/:oid`, `orders/:oid/invoice`
   - actions `/lines`, `/lines/:lid/void`, `/kot` (`course`, `requestId`), `/move`, `/bill`, `/reopen`, `/payments`,
-    `/cancel`, `/customer`, `/service-charge`, `/split`, `/merge`, `/guest-lines`, `/online-status`
+    `/cancel`, `/customer`, `/service-charge`, `/split`, `/merge`, `/guest-lines`, `/online-status`, `/refunds`
+  - `refunds` (`date`, `orderId`), `refunds/:rid` (credit note with the seller, for printing)
 - Outlet: `settings` (GET, PUT), `tables/:tid/qr`, `reservations[/:rid]`, `reservations/:rid/seat`
 - Purchasing: `purchase-orders[/:pid]`, `purchase-orders/:pid/cancel`, `goods-receipts[/:gid]`
 - Prep and stock: `production`, `wastage`, `stock-counts[/:cid]`, `reports/wastage`
+- Central kitchen: `kitchens`, `indents` (`direction` outgoing | incoming, `status`; POST), `indents/:iid`, `/review`,
+  `/cancel`, `kitchen-transfers` (`direction`, `status`; POST dispatches), `kitchen-transfers/:tid`, `/receive`
 - Kitchen: `kots` (filters `status`, `station`), `kots/:kid/status`
 - Stock and reports: `stock`, `stock/adjustments`, `stock/:gid/movements`, `reports/daily`
 - Online ordering:

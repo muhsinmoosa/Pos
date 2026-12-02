@@ -6,7 +6,7 @@ locations, staff, plans and permissions, and nothing about any industry. Each in
 | Module | For | Store roles it adds | Plan limits it adds |
 |---|---|---|---|
 | `retail` | supermarkets, hypermarkets, groceries, shops (implements `Reporter` and `DocumentFinder`) | cashier | `retail.active_products` (Free: 100) |
-| `restaurant` | restaurants ("hotels"), cafés, cloud kitchens; Swiggy and Zomato orders | waiter, kitchen, biller | `restaurant.menu_items` (Free: 100) |
+| `restaurant` | restaurants ("hotels"), cafés, cloud kitchens; Swiggy and Zomato orders (implements `Reporter` and `DocumentFinder`: bills and credit notes) | waiter, kitchen, biller | `restaurant.menu_items` (Free: 100) |
 
 A business turns on the modules it uses (`business_modules`). A restaurant with a packaged-snacks counter runs
 `restaurant` and `retail` in the same outlet, and one person can hold several roles there (waiter and cashier). A module that is
