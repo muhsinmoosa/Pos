@@ -58,7 +58,7 @@ export function receiptFromSale(sale: Sale, store: Store, business: Business | n
   };
 }
 
-export const methodLabel: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other", account: "On account" };
+export const methodLabel: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", upi: "UPI", other: "Other", account: "On account", points: "Points", voucher: "Voucher" };
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

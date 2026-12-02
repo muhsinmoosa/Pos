@@ -59,7 +59,7 @@ func (s *Service) Daily(ctx context.Context, userID, storeID, date string) (Dail
 		return DailyReport{}, err
 	}
 	r := DailyReport{Date: day, ByChannel: []ChannelSales{}, TopItems: []ItemSales{}, Consumption: []Consumption{},
-		Payments: map[string]int64{"cash": 0, "card": 0, "upi": 0, "online": 0, "other": 0}}
+		Payments: map[string]int64{"cash": 0, "card": 0, "upi": 0, "online": 0, "account": 0, "points": 0, "voucher": 0, "other": 0}}
 	closed := `o.store_id = $1 AND o.status = 'paid' AND o.closed_at >= $2 AND o.closed_at < $3`
 	if err := s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(covers), 0), COALESCE(sum(subtotal), 0), COALESCE(sum(discount), 0),
 		COALESCE(sum(tax), 0), COALESCE(sum(total), 0),
