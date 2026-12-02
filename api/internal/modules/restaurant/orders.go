@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,8 +145,9 @@ type Order struct {
 	Total             int64        `json:"total"`
 	Paid              int64        `json:"paid"`
 	Change            int64        `json:"change"`
-	Tips              int64        `json:"tips"`    // on top of the bill, not revenue
-	Balance           int64        `json:"balance"` // total − paid (≥ 0)
+	Tips              int64        `json:"tips"`         // on top of the bill, not revenue
+	PointsEarned      int64        `json:"pointsEarned"` // loyalty points the customer earned on it
+	Balance           int64        `json:"balance"`      // total − paid (≥ 0)
 	InvoiceNo         string       `json:"invoiceNo"`
 	SellerRegion      string       `json:"sellerRegion"`
 	PlaceOfSupply     string       `json:"placeOfSupply"`
@@ -182,7 +184,7 @@ const orderSelect = `SELECT o.id, o.store_id, o.number, st.code, o.type, o.chann
 	o.closed_at, c.provider, o.external_id, o.platform_order_id, o.online_status, o.payment_method, o.platform_total,
 	o.platform_charges, o.platform_discount, o.platform_tax, o.rider_status, o.rider_name, o.rider_phone,
 	o.customer_id, COALESCE(cu.tax_id, ''), COALESCE(cu.region, ''), o.invoice_no, o.charges, o.round_off, o.tips,
-	o.service_charge_bps, o.seller_region, o.place_of_supply, o.inter_region, o.parent_id, o.merged_into,
+	o.service_charge_bps, o.seller_region, o.place_of_supply, o.inter_region, o.parent_id, o.merged_into, o.points_earned,
 	(SELECT COALESCE(o.prices_include_tax, b.prices_include_tax) FROM businesses b WHERE b.id = o.business_id)
 	FROM restaurant_orders o
 	JOIN stores st ON st.id = o.store_id
@@ -205,7 +207,7 @@ func scanOrder(row pgx.Row) (Order, error) {
 		&provider, &externalID, &on.PlatformOrderID, &onlineStatus, &on.PaymentMethod, &on.PlatformTotal,
 		&on.PlatformCharges, &on.PlatformDiscount, &on.PlatformTax, &on.Rider.Status, &on.Rider.Name, &on.Rider.Phone,
 		&o.CustomerID, &o.Customer.TaxID, &o.Customer.Region, &invoice, &o.ChargesTotal, &o.RoundOff, &o.Tips,
-		&o.ServiceChargeBps, &o.SellerRegion, &o.PlaceOfSupply, &o.InterRegion, &o.ParentID, &o.MergedInto, &o.includeTax)
+		&o.ServiceChargeBps, &o.SellerRegion, &o.PlaceOfSupply, &o.InterRegion, &o.ParentID, &o.MergedInto, &o.PointsEarned, &o.includeTax)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, apperr.ErrNotFound
 	}
@@ -1078,17 +1080,24 @@ func (s *Service) Reopen(ctx context.Context, userID, storeID, orderID string, i
 
 type PaymentInput struct {
 	ID        string `json:"id"`     // optional client UUID: the same payment sent again is taken once
-	Method    string `json:"method"` // cash | card | upi | account | other
+	Method    string `json:"method"` // cash | card | upi | account | points | voucher | other
 	Amount    int64  `json:"amount"` // towards the bill
 	Tip       int64  `json:"tip"`    // on top, for the staff (not revenue)
 	Reference string `json:"reference"`
+	// VoucherCode is the gift voucher or store credit paid with (method voucher).
+	VoucherCode string `json:"voucherCode"`
+	// IntentID is a core payment intent (card terminal or UPI QR) that took this card/upi payment.
+	IntentID string `json:"intentId"`
 }
 
-var payMethods = map[string]bool{"cash": true, "card": true, "upi": true, "account": true, "other": true}
+var payMethods = map[string]bool{"cash": true, "card": true, "upi": true, "account": true, "points": true, "voucher": true, "other": true}
 
 // Pay takes a payment on a billed order (split payments add up). Once paid in full the order closes and the table
-// is free; only cash can be overpaid (the rest is change). "account" puts it on the linked customer's credit.
-// Every payment goes to the caller's shift (409 when the outlet requires one and none is open).
+// is free; only cash can be overpaid (the rest is change). "account" puts it on the linked customer's credit,
+// "points" redeems their loyalty points, "voucher" a gift voucher or store credit; card/upi with an intentId must
+// match a terminal or QR payment that succeeded. When the order is paid, the customer earns points on what was paid
+// in money, then (after the commit) gets the bill by message if they opted in, and a B2B bill is e-invoiced when
+// that is on. Every payment goes to the caller's shift (409 when the outlet requires one and none is open).
 func (s *Service) Pay(ctx context.Context, userID, storeID, orderID string, in PaymentInput) (Order, error) {
 	if err := s.biz.RequireStore(ctx, userID, CanSettle, storeID); err != nil {
 		return Order{}, err
@@ -1097,7 +1106,7 @@ func (s *Service) Pay(ctx context.Context, userID, storeID, orderID string, in P
 		return Order{}, apperr.ErrNotFound
 	}
 	if !payMethods[in.Method] {
-		return Order{}, apperr.Invalidf("method", "cash, card, upi, account or other")
+		return Order{}, apperr.Invalidf("method", "cash, card, upi, account, points, voucher or other")
 	}
 	if in.Amount <= 0 {
 		return Order{}, apperr.Invalidf("amount", "more than 0")
@@ -1105,16 +1114,28 @@ func (s *Service) Pay(ctx context.Context, userID, storeID, orderID string, in P
 	if in.Tip < 0 {
 		return Order{}, apperr.Invalidf("tip", "0 or more")
 	}
-	if in.Tip > 0 && in.Method == "account" {
-		return Order{}, apperr.Invalidf("tip", "tips are paid in money, not on account")
+	if in.Tip > 0 && (in.Method == "account" || in.Method == "points" || in.Method == "voucher") {
+		return Order{}, apperr.Invalidf("tip", "tips are paid in money")
 	}
 	if in.ID != "" && !apperr.IsUUID(in.ID) {
 		return Order{}, apperr.Invalidf("id", "a UUID")
+	}
+	if in.Method == "voucher" && strings.TrimSpace(in.VoucherCode) == "" {
+		return Order{}, apperr.Invalidf("voucherCode", "the voucher's code")
+	}
+	if in.IntentID != "" && in.Method != "card" && in.Method != "upi" {
+		return Order{}, apperr.Invalidf("intentId", "only card and UPI payments come from a terminal or QR")
 	}
 	ref, err := cleanText("reference", in.Reference, 100)
 	if err != nil {
 		return Order{}, err
 	}
+	if in.Method == "voucher" {
+		ref = strings.ToUpper(strings.TrimSpace(in.VoucherCode))
+	}
+	var paidNow bool
+	var bid, orderNo string
+	var customerID *string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		status, _, err := lockOrder(ctx, tx, storeID, orderID)
 		if err != nil {
@@ -1130,8 +1151,6 @@ func (s *Service) Pay(ctx context.Context, userID, storeID, orderID string, in P
 			return apperr.Invalidf("status", "print the bill first")
 		}
 		var total, paid int64
-		var bid, orderNo string
-		var customerID *string
 		if err := tx.QueryRow(ctx, `SELECT o.total, o.paid, o.business_id, o.customer_id, COALESCE(st.code || '/' || lpad(o.invoice_no::text, 5, '0'), '')
 			FROM restaurant_orders o JOIN stores st ON st.id = o.store_id WHERE o.id = $1`, orderID).
 			Scan(&total, &paid, &bid, &customerID, &orderNo); err != nil {
@@ -1145,14 +1164,37 @@ func (s *Service) Pay(ctx context.Context, userID, storeID, orderID string, in P
 			}
 			change = in.Amount - due
 		}
-		if in.Method == "account" {
-			if customerID == nil {
+		customer := ""
+		if customerID != nil {
+			customer = *customerID
+		}
+		switch in.Method {
+		case "account":
+			if customer == "" {
 				return apperr.Invalidf("method", "choose the customer first to put the bill on their account")
 			}
-			if err := s.biz.ChargeCustomer(ctx, tx, bid, *customerID, business.Entry{StoreID: storeID, Amount: in.Amount,
+			if err := s.biz.ChargeCustomer(ctx, tx, bid, customer, business.Entry{StoreID: storeID, Amount: in.Amount,
 				RefModule: ID, RefID: orderID, RefNo: orderNo, UserID: userID}); err != nil {
 				return err
 			}
+		case "points":
+			if _, err := s.biz.RedeemPoints(ctx, tx, bid, customer, in.Amount, business.PointsEntry{StoreID: storeID, UserID: userID,
+				RefModule: ID, RefID: orderID, RefNo: orderNo}); err != nil {
+				return err
+			}
+		case "voucher":
+			if _, err := s.biz.RedeemVoucher(ctx, tx, bid, ref, in.Amount, business.VoucherUse{StoreID: storeID, UserID: userID,
+				RefModule: ID, RefID: orderID, RefNo: orderNo}); err != nil {
+				return err
+			}
+		}
+		var intent *string
+		if in.IntentID != "" {
+			if err := s.biz.UsePaymentIntent(ctx, tx, storeID, in.IntentID, in.Method, in.Amount, ID+":"+orderID); err != nil {
+				return err
+			}
+			v := strings.ToLower(in.IntentID)
+			intent = &v
 		}
 		if err := s.biz.RecordPayment(ctx, tx, business.Payment{StoreID: storeID, UserID: userID, Kind: "sale", Method: in.Method,
 			Amount: in.Amount - change, RefModule: ID, RefID: orderID}); err != nil {
@@ -1169,20 +1211,62 @@ func (s *Service) Pay(ctx context.Context, userID, storeID, orderID string, in P
 			v := strings.ToLower(in.ID)
 			clientID = &v
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO restaurant_payments (order_id, method, amount, tip, change, reference, created_by, client_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, orderID, in.Method, in.Amount, in.Tip, change, ref, userID, clientID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO restaurant_payments (order_id, method, amount, tip, change, reference, created_by, client_id, intent_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, orderID, in.Method, in.Amount, in.Tip, change, ref, userID, clientID, intent); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE restaurant_orders SET paid = paid + $2, change = $3, tips = tips + $4,
+		if err := tx.QueryRow(ctx, `UPDATE restaurant_orders SET paid = paid + $2, change = $3, tips = tips + $4,
 			status = CASE WHEN paid + $2 >= total THEN 'paid' ELSE status END,
-			closed_at = CASE WHEN paid + $2 >= total THEN now() ELSE closed_at END, updated_at = now() WHERE id = $1`,
-			orderID, in.Amount, change, in.Tip)
+			closed_at = CASE WHEN paid + $2 >= total THEN now() ELSE closed_at END, updated_at = now() WHERE id = $1
+			RETURNING status = 'paid'`, orderID, in.Amount, change, in.Tip).Scan(&paidNow); err != nil {
+			return err
+		}
+		if !paidNow || customer == "" {
+			return nil
+		}
+		// Points are earned on what was paid in money, not with points or vouchers.
+		var spend int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(amount - change), 0) FROM restaurant_payments WHERE order_id = $1
+			AND method NOT IN ('points', 'voucher')`, orderID).Scan(&spend); err != nil {
+			return err
+		}
+		earned, err := s.biz.EarnPoints(ctx, tx, bid, customer, spend, business.PointsEntry{StoreID: storeID, UserID: userID,
+			RefModule: ID, RefID: orderID, RefNo: orderNo})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE restaurant_orders SET points_earned = $2 WHERE id = $1`, orderID, earned)
 		return err
 	})
 	if err != nil {
 		return Order{}, err
 	}
+	if paidNow {
+		s.afterPaid(ctx, userID, storeID, bid, orderID, orderNo, customerID)
+	}
 	return s.order(ctx, s.pool, storeID, orderID)
+}
+
+// afterPaid runs the outside calls of a paid order: the bill by message (automatic bills on, customer opted in) and
+// the e-invoice of a B2B bill (when e-invoicing is on). Failures are logged: the order is paid either way, and the
+// till can send or register again.
+func (s *Service) afterPaid(ctx context.Context, userID, storeID, businessID, orderID, orderNo string, customerID *string) {
+	if customerID != nil {
+		var total int64
+		if err := s.pool.QueryRow(ctx, `SELECT total FROM restaurant_orders WHERE id = $1`, orderID).Scan(&total); err == nil {
+			if _, err := s.biz.SendReceipt(ctx, business.ReceiptMessage{StoreID: storeID, UserID: userID, CustomerID: *customerID,
+				RefModule: ID, RefID: orderID, RefNo: orderNo, Total: total, Auto: true}); err != nil {
+				slog.Warn("restaurant bill message", "order", orderID, "err", err)
+			}
+		}
+	}
+	doc, err := s.document(ctx, businessID, orderID)
+	if err == nil {
+		_, err = s.biz.RegisterEInvoice(ctx, storeID, userID, doc)
+	}
+	if err != nil {
+		slog.Warn("restaurant e-invoice", "order", orderID, "err", err)
+	}
 }
 
 // Cancel cancels an order that hasn't been paid: a manager (can_void) or a manager's PIN, with a reason; audited.
@@ -1389,6 +1473,8 @@ type InvoiceSeller struct {
 type Invoice struct {
 	Order  Order         `json:"order"`
 	Seller InvoiceSeller `json:"seller"`
+	// EInvoice is the order's e-invoice (IRN and signed QR for India B2B, ZATCA QR), null when none.
+	EInvoice *business.EInvoice `json:"eInvoice"`
 }
 
 // Invoice is an order with its seller's details, for printing the bill.
@@ -1401,6 +1487,11 @@ func (s *Service) Invoice(ctx context.Context, userID, storeID, orderID string) 
 	if err != nil {
 		return Invoice{}, err
 	}
-	return Invoice{Order: o, Seller: InvoiceSeller{Name: se.Name, LegalName: se.LegalName, TaxID: se.TaxID, TaxIDLabel: se.TaxIDLabel,
-		Region: se.Region, Address: se.Address, FoodLicence: se.FoodLicence, StoreName: se.StoreName, Currency: se.Currency}}, nil
+	e, err := s.biz.EInvoiceFor(ctx, s.pool, se.ID, ID, o.ID)
+	if err != nil {
+		return Invoice{}, err
+	}
+	return Invoice{Order: o, EInvoice: e, Seller: InvoiceSeller{Name: se.Name, LegalName: se.LegalName, TaxID: se.TaxID,
+		TaxIDLabel: se.TaxIDLabel, Region: se.Region, Address: se.Address, FoodLicence: se.FoodLicence, StoreName: se.StoreName,
+		Currency: se.Currency}}, nil
 }

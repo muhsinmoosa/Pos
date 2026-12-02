@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
+	"github.com/muhsinmoosa/pos/api/internal/apperr"
 	"github.com/muhsinmoosa/pos/api/internal/module"
 	"github.com/muhsinmoosa/pos/api/internal/money"
 	"github.com/muhsinmoosa/pos/api/internal/qty"
@@ -19,17 +22,40 @@ var _ module.Reporter = (*Module)(nil)
 // channel (dine_in, takeaway, delivery, online), the waiter, the customer's tax ID and place of supply. A line's
 // cost is its recipe at the ingredients' current costs (food cost).
 func (m *Module) Documents(ctx context.Context, _ module.Querier, f module.ReportFilter) ([]module.Document, error) {
-	return m.svc.documents(ctx, f)
+	return m.svc.documents(ctx, f, "")
 }
 
-func (s *Service) documents(ctx context.Context, f module.ReportFilter) ([]module.Document, error) {
+// The core finds one paid order (e-invoices, accounting links) without a date range.
+var _ module.DocumentFinder = (*Module)(nil)
+
+func (m *Module) Document(ctx context.Context, _ module.Querier, businessID, id string) (module.Document, error) {
+	return m.svc.document(ctx, businessID, id)
+}
+
+func (s *Service) document(ctx context.Context, businessID, id string) (module.Document, error) {
+	if !apperr.IsUUID(id) {
+		return module.Document{}, apperr.ErrNotFound
+	}
+	docs, err := s.documents(ctx, module.ReportFilter{BusinessID: businessID, From: time.Unix(0, 0), To: time.Now().AddDate(100, 0, 0)},
+		strings.ToLower(id))
+	if err != nil {
+		return module.Document{}, err
+	}
+	if len(docs) == 0 {
+		return module.Document{}, apperr.ErrNotFound
+	}
+	return docs[0], nil
+}
+
+// documents lists paid orders (only orderID when not "").
+func (s *Service) documents(ctx context.Context, f module.ReportFilter, orderID string) ([]module.Document, error) {
 	rows, err := s.pool.Query(ctx, `SELECT o.id, o.store_id, st.code, o.number, o.invoice_no, o.closed_at, o.type, COALESCE(o.created_by::text, ''),
 		COALESCE(o.customer_id::text, ''), o.customer_name, COALESCE(cu.tax_id, ''), o.place_of_supply, o.seller_region, o.discount,
 		o.charges, o.round_off, o.total
 		FROM restaurant_orders o JOIN stores st ON st.id = o.store_id LEFT JOIN customers cu ON cu.id = o.customer_id
 		WHERE o.business_id = $1 AND o.status = 'paid' AND o.closed_at >= $2 AND o.closed_at < $3
-		AND (COALESCE(cardinality($4::uuid[]), 0) = 0 OR o.store_id = ANY($4::uuid[]))
-		ORDER BY o.closed_at`, f.BusinessID, f.From, f.To, f.StoreIDs)
+		AND (COALESCE(cardinality($4::uuid[]), 0) = 0 OR o.store_id = ANY($4::uuid[])) AND ($5 = '' OR o.id::text = $5)
+		ORDER BY o.closed_at`, f.BusinessID, f.From, f.To, f.StoreIDs, orderID)
 	if err != nil {
 		return nil, err
 	}
