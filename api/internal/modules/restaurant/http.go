@@ -350,6 +350,59 @@ func (h *handlers) register(r module.Routes) {
 		apperr.Reply(c, http.StatusOK, v, err)
 	})
 
+	// Central kitchen: indents from outlets, dispatches and receipts.
+	p.GET("/kitchens", func(c *gin.Context) {
+		v, err := s.Kitchens(c.Request.Context(), uid(c), c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.GET("/indents", func(c *gin.Context) {
+		v, err := s.Indents(c.Request.Context(), uid(c), c.Param("sid"), c.Query("direction"), c.Query("status"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/indents", func(c *gin.Context) {
+		var in IndentInput
+		if bind(c, &in) {
+			v, err := s.CreateIndent(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/indents/:iid", func(c *gin.Context) {
+		v, err := s.Indent(c.Request.Context(), uid(c), c.Param("sid"), c.Param("iid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/indents/:iid/review", func(c *gin.Context) {
+		var in IndentReview
+		if bind(c, &in) {
+			v, err := s.ReviewIndent(c.Request.Context(), uid(c), c.Param("sid"), c.Param("iid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	p.POST("/indents/:iid/cancel", func(c *gin.Context) {
+		v, err := s.CancelIndent(c.Request.Context(), uid(c), c.Param("sid"), c.Param("iid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.GET("/kitchen-transfers", func(c *gin.Context) {
+		v, err := s.Transfers(c.Request.Context(), uid(c), c.Param("sid"), c.Query("direction"), c.Query("status"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/kitchen-transfers", func(c *gin.Context) {
+		var in DispatchInput
+		if bind(c, &in) {
+			v, err := s.Dispatch(c.Request.Context(), uid(c), c.Param("sid"), in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	p.GET("/kitchen-transfers/:tid", func(c *gin.Context) {
+		v, err := s.Transfer(c.Request.Context(), uid(c), c.Param("sid"), c.Param("tid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	p.POST("/kitchen-transfers/:tid/receive", func(c *gin.Context) {
+		var in ReceiveInput
+		_ = c.ShouldBindJSON(&in)
+		v, err := s.ReceiveTransfer(c.Request.Context(), uid(c), c.Param("sid"), c.Param("tid"), in)
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+
 	// Buying ingredients (core can_purchase).
 	p.GET("/purchase-orders", func(c *gin.Context) {
 		v, err := s.PurchaseOrders(c.Request.Context(), uid(c), c.Param("sid"), c.Query("status"))

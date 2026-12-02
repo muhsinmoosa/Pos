@@ -297,9 +297,10 @@ func (s *Service) Adjust(ctx context.Context, userID, storeID string, a Adjustme
 }
 
 type Movement struct {
-	ID        string    `json:"id"`
-	Change    float64   `json:"change"`
-	Reason    string    `json:"reason"` // kot | kot_cancelled | purchase | count | waste | correction
+	ID     string  `json:"id"`
+	Change float64 `json:"change"`
+	// kot | kot_cancelled | purchase | count | waste | correction | production | production_use | transfer_out | transfer_in
+	Reason    string    `json:"reason"`
 	Note      string    `json:"note"`
 	KOTID     *string   `json:"kotId"`
 	CreatedAt time.Time `json:"createdAt"`

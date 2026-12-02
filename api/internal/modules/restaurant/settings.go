@@ -9,7 +9,7 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/authz"
 )
 
-// Settings are an outlet's billing rules.
+// Settings are an outlet's billing rules, and whether it is a central kitchen.
 type Settings struct {
 	// Service charge in basis points of the food's value before tax (1000 = 10%), added to orders of
 	// ServiceChargeTypes when they open; staff can take it off an order. 0 = none.
@@ -22,14 +22,17 @@ type Settings struct {
 	DiscountApprovalBps int `json:"discountApprovalBps"`
 	// Guests may order from the QR code on their table (their items wait for a waiter to accept).
 	QROrdering bool `json:"qrOrdering"`
+	// This outlet is a central kitchen: the business's other outlets send it indents, and it dispatches to them.
+	CentralKitchen bool `json:"centralKitchen"`
 }
 
 func (s *Service) settings(ctx context.Context, q querier, storeID string) (Settings, error) {
 	st := Settings{ServiceChargeTypes: []string{"dine_in"}, DiscountApprovalBps: 1000}
 	var rate *string
 	err := q.QueryRow(ctx, `SELECT service_charge_bps, service_charge_types, service_charge_rate_id, service_charge_tax_code,
-		discount_approval_bps, qr_ordering FROM restaurant_settings WHERE store_id = $1`, storeID).
-		Scan(&st.ServiceChargeBps, &st.ServiceChargeTypes, &rate, &st.ServiceChargeTaxCode, &st.DiscountApprovalBps, &st.QROrdering)
+		discount_approval_bps, qr_ordering, central_kitchen FROM restaurant_settings WHERE store_id = $1`, storeID).
+		Scan(&st.ServiceChargeBps, &st.ServiceChargeTypes, &rate, &st.ServiceChargeTaxCode, &st.DiscountApprovalBps, &st.QROrdering,
+			&st.CentralKitchen)
 	if err != nil && !isNoRows(err) {
 		return st, err
 	}
@@ -82,10 +85,11 @@ func (s *Service) SaveSettings(ctx context.Context, userID, storeID string, in S
 		rate = &in.ServiceChargeTaxRateID
 	}
 	_, err = s.pool.Exec(ctx, `INSERT INTO restaurant_settings (store_id, service_charge_bps, service_charge_types, service_charge_rate_id,
-		service_charge_tax_code, discount_approval_bps, qr_ordering) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		service_charge_tax_code, discount_approval_bps, qr_ordering, central_kitchen) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (store_id) DO UPDATE SET service_charge_bps = $2, service_charge_types = $3, service_charge_rate_id = $4,
-		service_charge_tax_code = $5, discount_approval_bps = $6, qr_ordering = $7`,
-		storeID, in.ServiceChargeBps, in.ServiceChargeTypes, rate, in.ServiceChargeTaxCode, in.DiscountApprovalBps, in.QROrdering)
+		service_charge_tax_code = $5, discount_approval_bps = $6, qr_ordering = $7, central_kitchen = $8`,
+		storeID, in.ServiceChargeBps, in.ServiceChargeTypes, rate, in.ServiceChargeTaxCode, in.DiscountApprovalBps, in.QROrdering,
+		in.CentralKitchen)
 	if err != nil {
 		return Settings{}, err
 	}
