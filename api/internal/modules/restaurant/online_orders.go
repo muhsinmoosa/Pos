@@ -363,6 +363,9 @@ func (s *Service) moveOnline(ctx context.Context, tx pgx.Tx, storeID, orderID, c
 		if _, err := tx.Exec(ctx, `UPDATE restaurant_orders SET status = 'paid', paid = $2, closed_at = now() WHERE id = $1`, orderID, total); err != nil {
 			return err
 		}
+		if err := s.earnOnlinePoints(ctx, tx, storeID, orderID, total, userID); err != nil {
+			return err
+		}
 		// Anything still on the pass has gone with the rider.
 		if _, err := tx.Exec(ctx, `UPDATE restaurant_kots SET status = 'served', updated_at = now() WHERE order_id = $1
 			AND status IN ('new', 'preparing', 'ready')`, orderID); err != nil {
@@ -451,4 +454,48 @@ func (s *Service) onlineKitchenReady(ctx context.Context, storeID, orderID strin
 	if err != nil {
 		slog.Warn("online order ready", "order", orderID, "err", err)
 	}
+}
+
+// earnOnlinePoints gives loyalty points for a completed online order when the platform sent a phone number that
+// matches exactly one of the business's customers (by its last 10 digits; masked or short numbers never match). The
+// customer is kept as the order's loyalty customer, not as its buyer: the bill stays as the platform issued it.
+func (s *Service) earnOnlinePoints(ctx context.Context, tx pgx.Tx, storeID, orderID string, spend int64, userID string) error {
+	var bid, phone, code string
+	var invoice *int64
+	if err := tx.QueryRow(ctx, `SELECT o.business_id, o.customer_phone, st.code, o.invoice_no FROM restaurant_orders o
+		JOIN stores st ON st.id = o.store_id WHERE o.id = $1`, orderID).Scan(&bid, &phone, &code, &invoice); err != nil {
+		return err
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, phone)
+	if len(digits) < 8 || spend <= 0 || strings.Trim(digits, "0") == "" {
+		return nil
+	}
+	if len(digits) > 10 {
+		digits = digits[len(digits)-10:]
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM customers WHERE business_id = $1 AND NOT archived AND phone <> ''
+		AND right(regexp_replace(phone, '\D', '', 'g'), 10) = $2 LIMIT 2`, bid, digits)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) != 1 {
+		return err
+	}
+	ref := ""
+	if invoice != nil {
+		ref = invoiceNo(code, *invoice)
+	}
+	earned, err := s.biz.EarnPoints(ctx, tx, bid, ids[0], spend, business.PointsEntry{StoreID: storeID, UserID: userID,
+		RefModule: ID, RefID: orderID, RefNo: ref})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE restaurant_orders SET loyalty_customer_id = $2, points_earned = $3 WHERE id = $1`, orderID, ids[0], earned)
+	return err
 }
