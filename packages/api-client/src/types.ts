@@ -220,15 +220,26 @@ export interface Customer {
   balance: number;
   /** Loyalty points. */
   points: number;
-  /** Agreed to bills and offers by WhatsApp/SMS. */
+  /** Agreed to bills and reminders by WhatsApp/SMS. */
   messageOptIn: boolean;
+  /** Agreed to offers (campaigns); turning it off is the customer's opt-out. */
+  marketingOptIn: boolean;
+  /** YYYY-MM-DD, for birthday offers. */
+  birthday: string | null;
   archived: boolean;
   createdAt: string;
 }
 
-export type CustomerInput = Omit<Customer, "id" | "balance" | "points" | "messageOptIn" | "createdAt" | "archived"> & {
+export type CustomerInput = Omit<
+  Customer,
+  "id" | "balance" | "points" | "messageOptIn" | "marketingOptIn" | "birthday" | "createdAt" | "archived"
+> & {
   archived?: boolean;
   messageOptIn?: boolean;
+  /** Left out: unchanged. */
+  marketingOptIn?: boolean;
+  /** Left out: unchanged; "" clears it. */
+  birthday?: string;
 };
 
 export interface LedgerEntry {
@@ -529,6 +540,96 @@ export interface MessageRecord {
   refModule: string;
   refId: string;
   createdAt: string;
+}
+
+/** Which opted-in customers an offer goes to; every filter that is set must match. */
+export interface CampaignSegment {
+  /** No bill in the last N days. */
+  inactiveDays?: number;
+  /** Spent at least this (minor units, net of returns) in the last sinceDays. */
+  minSpend?: number;
+  minVisits?: number;
+  /** Window for minSpend / minVisits (default 365). */
+  sinceDays?: number;
+  birthdayMonth?: boolean;
+  /** 1 = has points. */
+  minPoints?: number;
+  /** Leave out customers who owe money. */
+  excludeDues?: boolean;
+}
+
+export interface CampaignInput {
+  /** A UUID made by the app: sending twice makes one campaign. */
+  clientId: string;
+  name: string;
+  /** Placeholders: {{name}}, {{points}}, {{voucher}}, {{amount}}, {{business}}. */
+  body: string;
+  providerTemplate?: string;
+  language?: string;
+  segment: CampaignSegment;
+  /** > 0: a gift voucher of this value (minor units) for each recipient. */
+  voucherAmount?: number;
+  /** The voucher's validity, 0 = no expiry. */
+  voucherDays?: number;
+}
+
+export interface Campaign {
+  id: string;
+  clientId: string;
+  name: string;
+  body: string;
+  providerTemplate: string;
+  language: string;
+  segment: CampaignSegment;
+  voucherAmount: number;
+  voucherDays: number;
+  status: "sending" | "done" | "cancelled";
+  recipients: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  createdBy: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface CampaignRecipient {
+  customerId: string;
+  name: string;
+  status: "pending" | "sent" | "failed" | "skipped" | "cancelled";
+  voucherCode: string;
+  error: string;
+  updatedAt: string;
+}
+
+export interface CampaignDetail extends Campaign {
+  /** The first 500. */
+  recipientList: CampaignRecipient[];
+}
+
+export interface CampaignPreview {
+  count: number;
+  channel: string;
+  /** false: messages are off, nothing would be sent. */
+  messagingOn: boolean;
+  samples: { customerId: string; name: string; body: string }[];
+}
+
+/** Something on the dashboard that needs attention. */
+export interface DashboardAlert {
+  module: "core" | ModuleId | (string & {});
+  /** Stable key, e.g. low_stock, near_expiry, dues_over_limit, cash_variance. */
+  kind: string;
+  severity: "critical" | "warning" | "info";
+  /** "" = the whole business. */
+  storeId: string;
+  storeName: string;
+  title: string;
+  detail: string;
+  count: number;
+  /** The screen with the rows: "retail.inventory", "retail.batches", "retail.transfers", "restaurant.stock",
+   * "restaurant.indents", "restaurant.kitchen_transfers", "core.customers", "core.shifts", "core.audit". */
+  target: string;
 }
 
 export interface EInvoice {

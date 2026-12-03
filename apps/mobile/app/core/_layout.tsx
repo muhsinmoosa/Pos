@@ -12,6 +12,7 @@ export default function CoreLayout() {
       <Stack.Screen name="reports" options={{ title: "Reports" }} />
       <Stack.Screen name="audit" options={{ title: "Audit log" }} />
       <Stack.Screen name="vouchers" options={{ title: "Vouchers" }} />
+      <Stack.Screen name="offers" options={{ title: "Offers" }} />
       <Stack.Screen name="business" options={{ title: "Tax & legal" }} />
     </Stack>
   );

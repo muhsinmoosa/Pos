@@ -26,7 +26,7 @@ export default function CustomerScreen() {
   const c = useLoad<Customer | null>(() => (isNew ? Promise.resolve(null) : api.customer(bid, id)), [bid, id]);
   const ledger = useLoad(() => (isNew ? Promise.resolve([]) : api.customerLedger(bid, id, { limit: 100 })), [bid, id]);
   const points = useLoad(() => (isNew ? Promise.resolve(null) : api.customerPoints(bid, id, { limit: 30 })), [bid, id]);
-  const [f, setF] = useState({ name: "", phone: "", email: "", taxId: "", region: "", address: "", notes: "", creditLimit: "0", messageOptIn: false });
+  const [f, setF] = useState({ name: "", phone: "", email: "", taxId: "", region: "", address: "", notes: "", creditLimit: "0", messageOptIn: false, marketingOptIn: false, birthday: "" });
   const [pay, setPay] = useState({ amount: "", method: "cash" });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -34,7 +34,7 @@ export default function CustomerScreen() {
   useEffect(() => {
     const x = c.data;
     if (x) {
-      setF({ ...x, creditLimit: toMoneyInput(x.creditLimit, currency) });
+      setF({ ...x, creditLimit: toMoneyInput(x.creditLimit, currency), birthday: x.birthday ?? "" });
       nav.setOptions({ title: x.name });
     } else if (isNew) nav.setOptions({ title: "New customer" });
   }, [c.data, currency, isNew, nav]);
@@ -119,7 +119,9 @@ export default function CustomerScreen() {
         <Field label="Region / state code" value={f.region} onChangeText={(region) => setF({ ...f, region })} />
         <Field label="Address" value={f.address} onChangeText={(address) => setF({ ...f, address })} />
         {admin ? <Field label="Credit limit" value={f.creditLimit} onChangeText={(creditLimit) => setF({ ...f, creditLimit })} keyboardType="decimal-pad" /> : null}
-        <SwitchRow label="Agrees to bills and offers by WhatsApp/SMS" value={f.messageOptIn} onChange={(messageOptIn) => setF({ ...f, messageOptIn })} />
+        <Field label="Birthday" hint="YYYY-MM-DD, for birthday offers" value={f.birthday} onChangeText={(birthday) => setF({ ...f, birthday })} keyboardType="numbers-and-punctuation" />
+        <SwitchRow label="Agrees to bills and reminders by WhatsApp/SMS" value={f.messageOptIn} onChange={(messageOptIn) => setF({ ...f, messageOptIn })} />
+        <SwitchRow label="Agrees to offers by WhatsApp/SMS" value={f.marketingOptIn} onChange={(marketingOptIn) => setF({ ...f, marketingOptIn })} />
         <ErrorText text={err} />
         <Button title="Save" onPress={() => void save()} loading={busy} disabled={!f.name.trim()} />
       </Section>

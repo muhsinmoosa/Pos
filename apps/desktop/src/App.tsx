@@ -46,7 +46,10 @@ function AppRoutes() {
   const { modules, can } = useSession();
   const pages = visiblePages(modules, can);
   const core = visibleCorePages(can);
-  const home = pages.find((p) => p.nav)?.path.replace(/\/\*$/, "") ?? core[0]?.path ?? (can.admin ? "settings" : null);
+  // Owners land on the dashboard (sales today and alerts); everyone else on their first screen.
+  const home = can.admin
+    ? "dashboard"
+    : (pages.find((p) => p.nav)?.path.replace(/\/\*$/, "") ?? core.find((p) => p.path !== "dashboard")?.path ?? null);
   return (
     <Routes>
       <Route element={<Layout />}>

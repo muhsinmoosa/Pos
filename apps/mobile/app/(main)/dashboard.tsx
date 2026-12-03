@@ -1,16 +1,36 @@
 import { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { router } from "expo-router";
-import type { SalesReport } from "@pos/api-client";
+import type { DashboardAlert, SalesReport } from "@pos/api-client";
 import { api } from "../../src/api";
 import { ErrorText, KV, Screen, Section, Stat, useLoad, useMoney } from "../../src/core";
 import { periodRange } from "../../src/reportRange";
 import { isBusinessAdmin } from "../../src/roles";
 import { useStore } from "../../src/session";
-import { Button, Chips, Muted, Row } from "../../src/ui";
+import { Badge, Button, Chips, Muted, Row } from "../../src/ui";
 import { colors, space } from "../../src/theme";
 
-/** Owner dashboard: today and this week, from the same reports as the desktop, refreshed every minute. */
+/** Where each alert's rows are shown in this app (screens the app doesn't have stay unlinked). */
+const ALERT_ROUTES: Record<string, string> = {
+  "retail.inventory": "/inventory",
+  "retail.batches": "/inventory/expiry",
+  "retail.transfers": "/inventory/transfers",
+  "restaurant.stock": "/stock",
+  "restaurant.indents": "/stock",
+  "restaurant.kitchen_transfers": "/stock",
+  "core.customers": "/core/customers",
+  "core.shifts": "/core/shift",
+  "core.audit": "/core/audit",
+};
+
+const SEVERITY: Record<DashboardAlert["severity"], { tone: "danger" | "warning" | "neutral"; label: string }> = {
+  critical: { tone: "danger", label: "Urgent" },
+  warning: { tone: "warning", label: "Check" },
+  info: { tone: "neutral", label: "To do" },
+};
+
+/** Owner dashboard: today and this week, from the same reports as the desktop, plus what needs attention (low
+ * stock, expiry, dues, cash differences…), refreshed every minute. */
 export default function Dashboard() {
   const { business, store, roles } = useStore();
   const bid = business!.id;
@@ -20,16 +40,18 @@ export default function Dashboard() {
   const { m } = useMoney();
   const today = useLoad(() => api.salesReport(bid, { ...periodRange("today"), storeId }), [bid, storeId]);
   const week = useLoad(() => api.salesReport(bid, { ...periodRange("week"), storeId }), [bid, storeId]);
+  const alerts = useLoad(() => api.alerts(bid, { storeId }), [bid, storeId]);
   useEffect(() => {
-    const t = setInterval(() => (today.reload(), week.reload()), 60_000);
+    const t = setInterval(() => (today.reload(), week.reload(), alerts.reload()), 60_000);
     return () => clearInterval(t);
-  }, [today.reload, week.reload]);
+  }, [today.reload, week.reload, alerts.reload]);
   const t = today.data;
   const w = week.data;
   return (
-    <Screen loading={today.loading} onRefresh={() => (today.reload(), week.reload())}>
+    <Screen loading={today.loading} onRefresh={() => (today.reload(), week.reload(), alerts.reload())}>
       {admin ? <Chips options={["all", "here"] as const} value={scope} onChange={setScope} labels={{ all: "All locations", here: store.name }} /> : null}
-      <ErrorText text={today.error || week.error} />
+      <ErrorText text={today.error || week.error || alerts.error} />
+      {alerts.data && alerts.data.length > 0 ? <Alerts list={alerts.data} showStore={scope === "all"} /> : null}
       {t ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.md }}>
           <Stat label="Today" value={m(t.net)} sub={`${t.invoices} bills · avg ${m(t.averageBill)}`} />
@@ -64,6 +86,7 @@ export default function Dashboard() {
         <Button title="Reports" variant="secondary" onPress={() => router.push("/core/reports")} />
         <Button title="Shift" variant="secondary" onPress={() => router.push("/core/shift")} />
         <Button title="Customers" variant="secondary" onPress={() => router.push("/core/customers")} />
+        {admin ? <Button title="Offers" variant="secondary" onPress={() => router.push("/core/offers")} /> : null}
       </Row>
     </Screen>
   );
@@ -84,6 +107,35 @@ function WeekBars({ r }: { r: SalesReport }) {
           </View>
         ))}
       </View>
+    </Section>
+  );
+}
+
+/** What needs attention, most urgent first; tapping one opens the screen with the rows. */
+function Alerts({ list, showStore }: { list: DashboardAlert[]; showStore: boolean }) {
+  return (
+    <Section title="Needs attention">
+      {list.map((a, i) => {
+        const sev = SEVERITY[a.severity] ?? SEVERITY.info;
+        const route = ALERT_ROUTES[a.target];
+        return (
+          <Pressable
+            key={`${a.module}:${a.kind}:${a.storeId}:${i}`}
+            disabled={!route}
+            onPress={() => route && router.push(route as never)}
+            accessibilityRole={route ? "button" : undefined}
+            style={{ flexDirection: "row", gap: space.sm, alignItems: "flex-start", paddingVertical: 4 }}
+          >
+            <Badge text={sev.label} tone={sev.tone} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: "600" }}>{a.title}</Text>
+              {a.detail ? <Muted>{a.detail}</Muted> : null}
+              {showStore && a.storeName ? <Muted>{a.storeName}</Muted> : null}
+            </View>
+            {route ? <Text style={{ color: colors.primary }}>›</Text> : null}
+          </Pressable>
+        );
+      })}
     </Section>
   );
 }

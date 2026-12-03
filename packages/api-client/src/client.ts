@@ -3,7 +3,12 @@ import { makeRequester, qs } from "./http";
 import { RestaurantClient } from "./restaurant";
 import { RetailClient } from "./retail";
 import type {
+  DashboardAlert,
   AuditRecord,
+  Campaign,
+  CampaignDetail,
+  CampaignInput,
+  CampaignPreview,
   EInvoice,
   GrowthSection,
   GrowthSettings,
@@ -241,6 +246,19 @@ export class PosClient {
   ) => this.request<MessageRecord>("POST", `/stores/${sid}/messages/receipt`, m);
   sendDuesReminder = (bid: string, cid: string) =>
     this.request<MessageRecord>("POST", `/businesses/${bid}/customers/${cid}/messages/dues`);
+
+  // Offers by WhatsApp/SMS (owners and admins)
+  previewCampaign = (bid: string, c: Omit<CampaignInput, "clientId" | "name">) =>
+    this.request<CampaignPreview>("POST", `/businesses/${bid}/campaigns/preview`, c);
+  /** Queues it; the server sends a few at a time. The same clientId returns the campaign already made. */
+  createCampaign = (bid: string, c: CampaignInput) => this.request<Campaign>("POST", `/businesses/${bid}/campaigns`, c);
+  campaigns = (bid: string, q?: { limit?: number; offset?: number }) =>
+    this.request<Campaign[]>("GET", `/businesses/${bid}/campaigns${qs(q)}`);
+  campaign = (bid: string, id: string) => this.request<CampaignDetail>("GET", `/businesses/${bid}/campaigns/${id}`);
+  cancelCampaign = (bid: string, id: string) => this.request<Campaign>("POST", `/businesses/${bid}/campaigns/${id}/cancel`);
+
+  // Dashboard alerts (can_view_reports): most severe first.
+  alerts = (bid: string, q?: { storeId?: string }) => this.request<DashboardAlert[]>("GET", `/businesses/${bid}/alerts${qs(q)}`);
 
   // E-invoices (India IRN, Saudi ZATCA QR)
   /** Generate (or get) the e-invoice of a module document. date (YYYY-MM-DD) helps find it. */
