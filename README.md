@@ -6,6 +6,7 @@ permissions) and **modules** for each kind of business, which a business turns o
 * **retail**: point of sale for supermarkets, hypermarkets, groceries and shops.
   * Barcode and weighing-scale tills that work offline, packs, variants, MRP, promotions and price lists, held bills,
     exchanges, tax invoices and credit notes.
+  * Chains: head office decides whether stores set their own prices and run their own promotions; price zones.
   * Stock per store with batches and expiry, counts, transfers; purchasing (orders, goods received, returns,
     reorder suggestions); barcode and shelf labels.
 * **restaurant**: hotel (restaurant) ERP.
@@ -15,6 +16,8 @@ permissions) and **modules** for each kind of business, which a business turns o
   * Bills with tax components, service and packaging charges, tips, split checks and merged tables, offline order
     taking; refunds of paid bills as credit notes.
   * Central kitchen: outlets raise indents, the kitchen makes and dispatches, outlets receive (with discrepancies).
+  * Chains: head office decides whether outlets set their own dish prices and switch dishes on and off; price zones
+    (a price list per group of outlets, used by the till and online menus).
   * Swiggy and Zomato orders through UrbanPiper, with dishes going "sold out" when their ingredients run out.
   * Research: [`muhsinmoosa/Hotel-erp`](https://github.com/muhsinmoosa/Hotel-erp); see
     [ADR 0002](docs/decisions/0002-restaurant-module-and-online-orders.md).
@@ -40,7 +43,8 @@ Shared by every kind of business (screens on desktop and mobile; contracts in [`
 | Tax and invoices | Tax rates of any country (components, inter-region), legal details, tax ID per location, round-off |
 | Customers and suppliers | Credit (khata) with statements and dues, supplier ledgers and payments |
 | Cash | Shifts with float, pay in/out, X and Z reports; manager PIN approvals; audit log |
-| Reports | Sales and tax across modules and locations, HSN summary, GSTR-1 JSON, CSV, Tally XML, journal CSV |
+| Reports | Sales and tax across modules and locations, locations compared side by side (head office), HSN summary, GSTR-1 JSON, CSV, Tally XML, journal CSV (shared from the phone on mobile) |
+| Chain controls | Head office (`can_manage_chain`: owner/admin) sets what locations may change themselves; each module enforces its own rules |
 | Growth | Loyalty points, gift vouchers and store credit, WhatsApp/SMS bills, e-invoices (India IRN, Saudi ZATCA QR), dynamic UPI QR and card terminals |
 | Hardware (desktop) | ESC/POS receipts and kitchen tickets over the network or CUPS, cash drawer, customer display, serial scale |
 

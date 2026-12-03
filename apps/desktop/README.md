@@ -142,12 +142,12 @@ module-specific: it builds routes and nav with `visiblePages(business.modules, c
 | Module | Page | Who |
 | --- | --- | --- |
 | retail | Register (customers, quotes, held bills, packs, scale labels, variants), Sales (refunds, exchanges, invoices), Stock counts | cashier, manager, owner/admin |
-| retail | Inventory (batches, expiry), Transfers, Purchasing (orders, goods received, returns, reorder), Reports | manager, owner/admin |
-| retail | Products (packs, variants, labels), Promotions & price lists, Retail settings tab | owner/admin |
+| retail | Inventory (batches, expiry; store price locked by chain rules), Transfers, Purchasing (orders, goods received, returns, reorder), Reports, Store promotions | manager, owner/admin |
+| retail | Products (packs, variants, labels), Promotions & price lists (every store or one), Retail settings tab (with chain controls and price zones) | owner/admin |
 | restaurant | Floor, Orders, Online orders (+ the order screen) | waiter, biller, manager, owner/admin |
 | restaurant | Kitchen display | kitchen, manager, owner/admin |
 | restaurant | Stock (ingredients, dish availability, tables), Reports, Online settings | manager, owner/admin (online connections: owner/admin) |
-| restaurant | Menu & recipes (dishes, categories, ingredients) | owner/admin |
+| restaurant | Menu & recipes (dishes, categories, ingredients), Restaurant chain settings tab (chain controls, price zones) | owner/admin |
 
 Inside the restaurant screens the server's finer rules are mirrored (`useOutlet().perm`): only billers and managers
 take payments, give discounts and reopen bills; only managers void items already sent to the kitchen and cancel orders.

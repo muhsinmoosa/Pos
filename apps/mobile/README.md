@@ -10,7 +10,10 @@ module, shown only when the module is on for the business and the user's roles a
 - **restaurant** ("Restaurant / Hotel" — a hotel in the South Asian sense, an eatery) — tables (floor by area, guests,
   takeaway / delivery), order screen (menu with veg/non-veg marks and availability, notes, send KOTs, bill with
   discount, split payments with change, void, move table, cancel), kitchen display (KOTs by station, age timers),
-  Swiggy/Zomato orders, ingredient stock + dish on/off, day report. Menu and recipe editing is desktop-only.
+  Swiggy/Zomato orders, ingredient stock + dish on/off (locked when head office's chain rules say so), refunds by
+  item or amount, day report. Menu and recipe editing is desktop-only.
+- **core reports** — sales and tax, and the accountant's files (sales CSV, Tally XML, journal CSV, GSTR-1 JSON)
+  fetched with the token, written with `expo-file-system` and shared with `expo-sharing` (`src/share.ts`).
 
 This is a **standalone npm project** (it is deliberately *not* part of the root npm workspace,
 so its React / React Native versions never clash with the Electron app). It uses the shared
