@@ -39,14 +39,13 @@ func UPILink(vpa, payee string, amount int64, currency, note, ref string) string
 
 // Charge is a card payment to run on a terminal.
 type Charge struct {
-	ID         string // our payment intent ID
-	Amount     int64
-	Currency   string
-	TerminalID string // which device at the counter
-	Ref        string // bill number shown on the terminal
+	ID       string // our payment intent ID
+	Amount   int64  // minor units
+	Currency string
+	Ref      string // bill number shown on the terminal
 }
 
-// Terminal statuses.
+// Terminal statuses. A charge that timed out on the device is Failed with a message saying so.
 const (
 	Pending   = "pending"
 	Succeeded = "succeeded"
@@ -54,12 +53,29 @@ const (
 	Cancelled = "cancelled"
 )
 
+// Field is a setting a terminal provider needs. Account fields (Device false) are the business's credentials at the
+// provider, saved sealed and never sent back; device fields identify one machine and are saved with it.
+type Field struct {
+	Name   string `json:"name"`
+	Label  string `json:"label"`
+	Secret bool   `json:"secret"`
+	Device bool   `json:"device"`
+}
+
+// Account is what a terminal call needs: the business's credentials and the device's fields.
+type Account struct {
+	Creds  map[string]string
+	Device map[string]string
+}
+
 // Terminal pushes a charge to a card machine and reports how it went. Real providers (Pine Labs Plutus Cloud,
-// Razorpay POS, Paytm EDC) push the amount to the device over their cloud API and are polled for the result.
+// Razorpay POS / Ezetap) push the amount to the device over their cloud API and are polled for the result.
 type Terminal interface {
-	Start(ctx context.Context, c Charge) (providerRef string, err error)
-	Status(ctx context.Context, providerRef string) (status, message string, err error)
-	Cancel(ctx context.Context, providerRef string) error
+	Fields() []Field
+	Start(ctx context.Context, a Account, c Charge) (providerRef string, err error)
+	// Status returns Pending, Succeeded, Failed or Cancelled and a message for the cashier. An error means "ask again".
+	Status(ctx context.Context, a Account, c Charge, providerRef string) (status, message string, err error)
+	Cancel(ctx context.Context, a Account, c Charge, providerRef string) error
 }
 
 // Sandbox approves every charge on the first status check, except amounts ending in .13 (declined) and .42
@@ -69,7 +85,9 @@ type Sandbox struct {
 	charges map[string]Charge
 }
 
-func (s *Sandbox) Start(_ context.Context, c Charge) (string, error) {
+func (s *Sandbox) Fields() []Field { return nil }
+
+func (s *Sandbox) Start(_ context.Context, _ Account, c Charge) (string, error) {
 	if c.Amount <= 0 {
 		return "", fmt.Errorf("amount must be positive")
 	}
@@ -83,7 +101,7 @@ func (s *Sandbox) Start(_ context.Context, c Charge) (string, error) {
 	return ref, nil
 }
 
-func (s *Sandbox) Status(_ context.Context, ref string) (string, string, error) {
+func (s *Sandbox) Status(_ context.Context, _ Account, _ Charge, ref string) (string, string, error) {
 	s.mu.Lock()
 	c, ok := s.charges[ref]
 	s.mu.Unlock()
@@ -99,7 +117,7 @@ func (s *Sandbox) Status(_ context.Context, ref string) (string, string, error) 
 	return Succeeded, "Approved (sandbox)", nil
 }
 
-func (s *Sandbox) Cancel(_ context.Context, ref string) error {
+func (s *Sandbox) Cancel(_ context.Context, _ Account, _ Charge, ref string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.charges, ref)

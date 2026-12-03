@@ -78,6 +78,10 @@ type Integrations struct {
 	SMSURL, SMSAccountSID, SMSAuthToken, SMSFrom string
 	// E-invoices (India IRN) through a GST Suvidha Provider exposing the IRP API.
 	GSPURL, GSPClientID, GSPClientSecret, GSPAuthToken string
+	// Card terminals: each provider is offered when its API URL is set; businesses enter their own credentials,
+	// sealed with PaymentsSecret (required in production when a provider is offered).
+	PineLabsURL, EzetapURL string
+	PaymentsSecret         string
 }
 
 type OpenFGA struct {
@@ -143,6 +147,15 @@ func Load() (Config, error) {
 		GSPClientID:           os.Getenv("EINVOICE_GSP_CLIENT_ID"),
 		GSPClientSecret:       os.Getenv("EINVOICE_GSP_CLIENT_SECRET"),
 		GSPAuthToken:          os.Getenv("EINVOICE_GSP_AUTH_TOKEN"),
+		PineLabsURL:           os.Getenv("PINELABS_API_URL"),
+		EzetapURL:             os.Getenv("EZETAP_API_URL"),
+		PaymentsSecret:        os.Getenv("PAYMENTS_SECRET"),
+	}
+	if c.Integrations.PaymentsSecret == "" {
+		if c.Production && (c.Integrations.PineLabsURL != "" || c.Integrations.EzetapURL != "") {
+			return c, fmt.Errorf("production needs PAYMENTS_SECRET when a card terminal provider is configured")
+		}
+		c.Integrations.PaymentsSecret = "development-only-payments-secret"
 	}
 	if c.OnlineOrders.UrbanPiperURL == "off" {
 		c.OnlineOrders.UrbanPiperURL = ""

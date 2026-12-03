@@ -2,10 +2,14 @@ package business
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -23,17 +27,21 @@ import (
 type Integrations struct {
 	Messaging map[string]messaging.Provider // "whatsapp", "sms"
 	EInvoice  map[string]einvoice.Provider  // "sandbox", "gsp"
-	Terminals map[string]payments.Terminal  // "sandbox", "pinelabs"…
+	Terminals map[string]payments.Terminal  // "sandbox", "pinelabs", "razorpay_pos"
+	// Seals businesses' terminal credentials (PAYMENTS_SECRET); nil = providers that need credentials can't be set up.
+	Sealer *payments.Sealer
 }
 
 // DevIntegrations are safe for development and tests: messages are only logged, e-invoices and card payments go to
 // sandboxes.
 func DevIntegrations() Integrations {
 	l := &messaging.Log{}
+	sealer, _ := payments.NewSealer("development-only-payments-secret")
 	return Integrations{
 		Messaging: map[string]messaging.Provider{"whatsapp": l, "sms": l},
 		EInvoice:  map[string]einvoice.Provider{"sandbox": einvoice.Sandbox{}},
 		Terminals: map[string]payments.Terminal{"sandbox": &payments.Sandbox{}},
+		Sealer:    sealer,
 	}
 }
 
@@ -83,10 +91,45 @@ type AccountingSettings struct {
 }
 
 type PaymentSettings struct {
-	UPIVPA     string `json:"upiVpa"`     // UPI ID for dynamic QR codes, e.g. kochimart@okaxis
-	UPIPayee   string `json:"upiPayee"`   // name shown in the payer's app; default the business name
-	Terminal   string `json:"terminal"`   // card terminal provider, "" = none
-	TerminalID string `json:"terminalId"` // the device at the counter, as the provider knows it
+	UPIVPA   string `json:"upiVpa"`   // UPI ID for dynamic QR codes, e.g. kochimart@okaxis
+	UPIPayee string `json:"upiPayee"` // name shown in the payer's app; default the business name
+	// The older one-terminal form (provider + device ID); still accepted, read as one entry of Terminals.
+	Terminal   string `json:"terminal,omitempty"`
+	TerminalID string `json:"terminalId,omitempty"`
+	// Card machines, each at one store (or any) and picked per counter at the till.
+	Terminals []CardTerminal `json:"terminals"`
+	// Write only: the business's account at each provider, provider → field → value. A blank field keeps the saved
+	// value; null removes the provider's credentials. Saved sealed, never sent back.
+	Credentials map[string]map[string]string `json:"credentials,omitempty"`
+	// Read only: providers with saved credentials.
+	Connected []string `json:"connected"`
+}
+
+// CardTerminal is one card machine. Device holds the provider's device fields (Pine Labs store and client ID,
+// Razorpay POS device serial).
+type CardTerminal struct {
+	ID       string            `json:"id"` // ours; the till remembers it per counter
+	Name     string            `json:"name"`
+	Provider string            `json:"provider"`
+	StoreID  string            `json:"storeId"` // "" = any store
+	Device   map[string]string `json:"device"`
+}
+
+// storedPayments is the payments section as saved: the settings plus each provider's sealed credentials.
+type storedPayments struct {
+	PaymentSettings
+	Sealed map[string][]byte `json:"sealed,omitempty"`
+}
+
+// legacyTerminal turns the older one-terminal form into a Terminals entry.
+func (p *PaymentSettings) legacyTerminal() {
+	if p.Terminal != "" && len(p.Terminals) == 0 {
+		p.Terminals = []CardTerminal{{ID: "default", Name: "Card terminal", Provider: p.Terminal, Device: map[string]string{}}}
+	}
+	p.Terminal, p.TerminalID = "", ""
+	if p.Terminals == nil {
+		p.Terminals = []CardTerminal{}
+	}
 }
 
 // GrowthSettings are a business's settings for loyalty, messages, e-invoices, accounting export and payments, plus
@@ -101,8 +144,10 @@ type GrowthSettings struct {
 		Channels          []string `json:"channels"`
 		EInvoiceProviders []string `json:"einvoiceProviders"`
 		Terminals         []string `json:"terminals"`
-		LedgerRoles       []string `json:"ledgerRoles"`
-		EInvoiceKind      string   `json:"einvoiceKind"` // what e-invoicing means in the business's country, "" = none built in
+		// What each terminal provider asks for (account fields once per business, device fields per terminal).
+		TerminalFields map[string][]payments.Field `json:"terminalFields"`
+		LedgerRoles    []string                    `json:"ledgerRoles"`
+		EInvoiceKind   string                      `json:"einvoiceKind"` // what e-invoicing means in the business's country, "" = none built in
 	} `json:"available"`
 }
 
@@ -129,13 +174,29 @@ func (s *Service) growth(ctx context.Context, q module.Querier, businessID strin
 	for _, x := range []struct {
 		raw []byte
 		v   any
-	}{{l, &g.Loyalty}, {m, &g.Messaging}, {e, &g.EInvoice}, {a, &g.Accounting}, {p, &g.Payments}} {
+	}{{l, &g.Loyalty}, {m, &g.Messaging}, {e, &g.EInvoice}, {a, &g.Accounting}} {
 		if err := json.Unmarshal(x.raw, x.v); err != nil {
 			return g, err
 		}
 	}
 	if g.Accounting.Ledgers == nil {
 		g.Accounting.Ledgers = accounting.Ledgers{}
+	}
+	var sp storedPayments
+	if err := json.Unmarshal(p, &sp); err != nil {
+		return g, err
+	}
+	g.Payments = sp.PaymentSettings
+	g.Payments.legacyTerminal()
+	g.Payments.Credentials = nil
+	g.Payments.Connected = keys(sp.Sealed)
+	g.Available.TerminalFields = map[string][]payments.Field{}
+	for name, t := range s.integ.Terminals {
+		f := t.Fields()
+		if f == nil {
+			f = []payments.Field{}
+		}
+		g.Available.TerminalFields[name] = f
 	}
 	g.Available.Channels = keys(s.integ.Messaging)
 	g.Available.EInvoiceProviders = keys(s.integ.EInvoice)
@@ -188,9 +249,8 @@ func (s *Service) UpdateGrowthSettings(ctx context.Context, userID, businessID, 
 	case "payments":
 		var p PaymentSettings
 		if err = strictJSON(raw, &p); err == nil {
-			err = s.cleanPayments(&p)
+			v, err = s.cleanPayments(ctx, businessID, &p)
 		}
-		v = p
 	default:
 		return GrowthSettings{}, apperr.ErrNotFound
 	}
@@ -273,18 +333,149 @@ func (a *AccountingSettings) clean() error {
 	return nil
 }
 
-func (s *Service) cleanPayments(p *PaymentSettings) error {
+var terminalIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+
+// cleanPayments checks the payments section and returns it as saved, with the credentials merged and sealed.
+func (s *Service) cleanPayments(ctx context.Context, businessID string, p *PaymentSettings) (storedPayments, error) {
 	p.UPIVPA = strings.TrimSpace(p.UPIVPA)
 	p.UPIPayee = strings.TrimSpace(p.UPIPayee)
-	p.TerminalID = strings.TrimSpace(p.TerminalID)
 	if p.UPIVPA != "" && !payments.ValidVPA(p.UPIVPA) {
-		return apperr.Invalidf("upiVpa", "a UPI ID looks like name@bank")
+		return storedPayments{}, apperr.Invalidf("upiVpa", "a UPI ID looks like name@bank")
+	}
+	if utf8.RuneCountInString(p.UPIPayee) > 60 {
+		return storedPayments{}, apperr.Invalidf("upiPayee", "too long")
 	}
 	if p.Terminal != "" && s.integ.Terminals[p.Terminal] == nil {
-		return apperr.Invalidf("terminal", "not offered by this server")
+		return storedPayments{}, apperr.Invalidf("terminal", "not offered by this server")
 	}
-	if utf8.RuneCountInString(p.UPIPayee) > 60 || len(p.TerminalID) > 60 {
-		return apperr.Invalidf("upiPayee", "too long")
+	p.legacyTerminal()
+	if err := s.cleanTerminals(ctx, businessID, p.Terminals); err != nil {
+		return storedPayments{}, err
+	}
+
+	var raw []byte
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT payments FROM business_settings WHERE business_id = $1), '{}')`, businessID).
+		Scan(&raw); err != nil {
+		return storedPayments{}, err
+	}
+	var old storedPayments
+	if err := json.Unmarshal(raw, &old); err != nil {
+		return storedPayments{}, err
+	}
+	sealed := old.Sealed
+	if sealed == nil {
+		sealed = map[string][]byte{}
+	}
+	for provider, in := range p.Credentials {
+		if in == nil {
+			delete(sealed, provider)
+			continue
+		}
+		t := s.integ.Terminals[provider]
+		if t == nil {
+			return storedPayments{}, apperr.Invalidf("credentials", provider+" is not offered by this server")
+		}
+		if s.integ.Sealer == nil {
+			return storedPayments{}, apperr.Invalidf("credentials", "this server can't store terminal credentials (PAYMENTS_SECRET)")
+		}
+		creds, err := s.integ.Sealer.Open(sealed[provider])
+		if err != nil {
+			creds = map[string]string{} // unreadable (secret changed): start again
+		}
+		for _, f := range t.Fields() {
+			if f.Device {
+				continue
+			}
+			if v := strings.TrimSpace(in[f.Name]); v != "" {
+				if len(v) > 500 {
+					return storedPayments{}, apperr.Invalidf("credentials."+provider+"."+f.Name, "too long")
+				}
+				creds[f.Name] = v
+			}
+			if creds[f.Name] == "" {
+				return storedPayments{}, apperr.Invalidf("credentials."+provider+"."+f.Name, f.Label+" is required")
+			}
+		}
+		if sealed[provider], err = s.integ.Sealer.Seal(creds); err != nil {
+			return storedPayments{}, err
+		}
+	}
+	for _, ct := range p.Terminals {
+		if t := s.integ.Terminals[ct.Provider]; hasAccountFields(t) && sealed[ct.Provider] == nil {
+			return storedPayments{}, apperr.Invalidf("credentials."+ct.Provider, "enter the business's "+ct.Provider+" account first")
+		}
+	}
+	p.Credentials, p.Connected = nil, nil
+	return storedPayments{PaymentSettings: *p, Sealed: sealed}, nil
+}
+
+func hasAccountFields(t payments.Terminal) bool {
+	if t == nil {
+		return false
+	}
+	for _, f := range t.Fields() {
+		if !f.Device {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) cleanTerminals(ctx context.Context, businessID string, list []CardTerminal) error {
+	if len(list) > 100 {
+		return apperr.Invalidf("terminals", "at most 100")
+	}
+	seen := map[string]bool{}
+	var storeIDs []string
+	for i := range list {
+		ct := &list[i]
+		ct.ID, ct.Name, ct.StoreID = strings.TrimSpace(ct.ID), strings.TrimSpace(ct.Name), strings.TrimSpace(ct.StoreID)
+		if ct.ID == "" {
+			b := make([]byte, 4)
+			_, _ = rand.Read(b)
+			ct.ID = "t" + hex.EncodeToString(b)
+		}
+		field := "terminals." + strconv.Itoa(i)
+		switch {
+		case !terminalIDRe.MatchString(ct.ID):
+			return apperr.Invalidf(field+".id", "letters, digits, - and _ only")
+		case seen[ct.ID]:
+			return apperr.Invalidf(field+".id", "used twice")
+		case ct.Name == "" || utf8.RuneCountInString(ct.Name) > 60:
+			return apperr.Invalidf(field+".name", "1 to 60 characters")
+		case ct.StoreID != "" && !apperr.IsUUID(ct.StoreID):
+			return apperr.Invalidf(field+".storeId", "unknown store")
+		}
+		seen[ct.ID] = true
+		if ct.StoreID != "" {
+			storeIDs = append(storeIDs, ct.StoreID)
+		}
+		t := s.integ.Terminals[ct.Provider]
+		if t == nil {
+			return apperr.Invalidf(field+".provider", "not offered by this server")
+		}
+		dev := map[string]string{}
+		for _, f := range t.Fields() {
+			if !f.Device {
+				continue
+			}
+			v := strings.TrimSpace(ct.Device[f.Name])
+			if v == "" || len(v) > 100 {
+				return apperr.Invalidf(field+".device."+f.Name, f.Label+" is required")
+			}
+			dev[f.Name] = v
+		}
+		ct.Device = dev
+	}
+	if len(storeIDs) > 0 {
+		var n int
+		if err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT id) FROM stores WHERE business_id = $1 AND id = ANY($2::uuid[])`,
+			businessID, storeIDs).Scan(&n); err != nil {
+			return err
+		}
+		if n != len(slices.Compact(slices.Sorted(slices.Values(storeIDs)))) {
+			return apperr.Invalidf("terminals", "a terminal is at a store of another business")
+		}
 	}
 	return nil
 }
