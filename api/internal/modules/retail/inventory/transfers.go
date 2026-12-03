@@ -44,7 +44,9 @@ type Transfer struct {
 	SentAt      time.Time      `json:"sentAt"`
 	ReceivedBy  *string        `json:"receivedBy"`
 	ReceivedAt  *time.Time     `json:"receivedAt"`
-	Lines       []TransferLine `json:"lines"`
+	LineCount   int            `json:"lineCount"`
+	Short       bool           `json:"short"` // received with a discrepancy
+	Lines       []TransferLine `json:"lines"` // empty in lists
 }
 
 type TransferInput struct {
@@ -138,13 +140,14 @@ func (s *Service) SendTransfer(ctx context.Context, userID, storeID string, in T
 }
 
 const transferSelect = `SELECT t.id, t.number, fs.code, t.from_store_id, fs.name, t.to_store_id, ts.name, t.status, t.note, t.sent_by, t.sent_at,
-	t.received_by, t.received_at FROM retail_transfers t JOIN stores fs ON fs.id = t.from_store_id JOIN stores ts ON ts.id = t.to_store_id`
+	t.received_by, t.received_at, (SELECT count(*) FROM retail_transfer_lines l WHERE l.transfer_id = t.id),
+	EXISTS (SELECT 1 FROM retail_transfer_lines l WHERE l.transfer_id = t.id AND l.received_milli IS DISTINCT FROM l.sent_milli AND t.status = 'received') FROM retail_transfers t JOIN stores fs ON fs.id = t.from_store_id JOIN stores ts ON ts.id = t.to_store_id`
 
 func scanTransfer(row pgx.Row) (Transfer, error) {
 	var t Transfer
 	var code string
 	err := row.Scan(&t.ID, &t.Number, &code, &t.FromStoreID, &t.FromStore, &t.ToStoreID, &t.ToStore, &t.Status, &t.Note, &t.SentBy,
-		&t.SentAt, &t.ReceivedBy, &t.ReceivedAt)
+		&t.SentAt, &t.ReceivedBy, &t.ReceivedAt, &t.LineCount, &t.Short)
 	t.TransferNo = fmt.Sprintf("%s-T%06d", code, t.Number)
 	return t, err
 }

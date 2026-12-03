@@ -181,9 +181,14 @@ func TestRetailCountsAndTransfers(t *testing.T) {
 	if tr.Status != "cancelled" || e.retailStock(owner, sid, "pens") != 14 {
 		t.Fatalf("cancelled = %+v", tr)
 	}
-	var list []struct{ ID string }
+	var list []struct {
+		ID, Status string
+		LineCount  int
+		Short      bool
+	}
 	e.must(200, owner, "GET", "/stores/"+north.ID+"/retail/transfers?direction=in", nil, &list)
-	if len(list) != 2 {
+	// Newest first: the cancelled one, then the one received 1 short.
+	if len(list) != 2 || list[0].LineCount != 1 || list[0].Short || list[1].LineCount != 1 || !list[1].Short {
 		t.Fatalf("incoming = %+v", list)
 	}
 }

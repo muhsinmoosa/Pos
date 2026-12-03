@@ -121,7 +121,7 @@ function Promotions({ bid }: { bid: string }) {
                   ? "Bundle"
                   : !p.productIds.length && !p.categoryIds.length
                     ? "Every product"
-                    : [p.productIds.length && `${p.productIds.length} products`, p.categoryIds.length && `${p.categoryIds.length} categories`]
+                    : [p.productIds.length && `${p.productIds.length} product${p.productIds.length === 1 ? "" : "s"}`, p.categoryIds.length && `${p.categoryIds.length} ${p.categoryIds.length === 1 ? "category" : "categories"}`]
                         .filter(Boolean)
                         .join(", ")}
               </td>

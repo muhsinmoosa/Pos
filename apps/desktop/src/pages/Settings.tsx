@@ -600,7 +600,7 @@ function PlanTab({ business }: { business: Business }) {
               <ul>
                 {keys.map((k) => (
                   <li key={k}>
-                    <strong>{fmt(p.limits[k])}</strong> {limitName(k, catalog).toLowerCase()}
+                    <strong>{fmt(p.limits[k])}</strong> {limitName(k, catalog).toLowerCase().replace(p.limits[k] === 1 ? /s$/ : /$^/, "")}
                   </li>
                 ))}
                 <li>Every screen of the modules you turn on</li>

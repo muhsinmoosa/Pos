@@ -539,6 +539,10 @@ export interface Transfer {
   sentAt: string;
   receivedBy: string | null;
   receivedAt: string | null;
+  lineCount: number;
+  /** Received with less (or more) than was sent. */
+  short: boolean;
+  /** Empty in lists. */
   lines: TransferLine[];
 }
 

@@ -60,7 +60,7 @@ export function TransfersScreen() {
                   {t.transferNo} from {t.fromStore}
                 </Text>
                 <Muted>
-                  {formatDateTime(t.sentAt)} · {t.lines.length} item(s){t.note ? ` · ${t.note}` : ""}
+                  {formatDateTime(t.sentAt)} · {t.lineCount} item(s){t.note ? ` · ${t.note}` : ""}
                 </Muted>
               </View>
               <Badge

@@ -65,7 +65,7 @@ export function TransfersPage() {
               </td>
               <td className="muted small">{dateTime(t.sentAt, store.timezone)}</td>
               <td className="muted small">{t.receivedAt ? dateTime(t.receivedAt, store.timezone) : "—"}</td>
-              <td className="num">{t.lines.length}</td>
+              <td className="num">{t.lineCount}</td>
               <td className="muted">{t.note}</td>
             </tr>
           ))}
@@ -85,7 +85,7 @@ export function TransfersPage() {
 }
 
 function StatusBadge({ t }: { t: Transfer }) {
-  const short = t.lines.some((l) => l.discrepancy !== 0);
+  const short = t.short;
   return (
     <>
       <span className={`badge ${t.status === "in_transit" ? "warn" : t.status === "received" ? "ok" : ""}`}>{statusText(t.status)}</span>
@@ -213,7 +213,9 @@ function TransferDialog({ sid, transfer, onClose }: { sid: string; transfer: Tra
   const t = useQuery({ queryKey: ["transfers", sid, "one", transfer.id], queryFn: () => api.retail.transfer(sid, transfer.id), initialData: transfer }).data;
   const incoming = t.toStoreId === sid;
   const canReceive = incoming && t.status === "in_transit";
-  const [arrived, setArrived] = useState<Record<string, string>>(() => Object.fromEntries(t.lines.map((l) => [l.productId, String(l.sent)])));
+  // Edits only; a line nobody touched arrived in full. (The list row has no lines, so this can't start from them.)
+  const [edited, setArrived] = useState<Record<string, string>>({});
+  const arrived: Record<string, string> = Object.fromEntries(t.lines.map((l) => [l.productId, edited[l.productId] ?? String(l.sent)]));
   const done = (r: Transfer) => {
     qc.setQueryData(["transfers", sid, "one", r.id], r);
     void qc.invalidateQueries({ queryKey: ["transfers", sid] });
@@ -306,7 +308,7 @@ function TransferDialog({ sid, transfer, onClose }: { sid: string; transfer: Tra
                     style={{ width: 100, textAlign: "right" }}
                     inputMode="decimal"
                     value={arrived[l.productId] ?? ""}
-                    onChange={(e) => setArrived({ ...arrived, [l.productId]: e.target.value })}
+                    onChange={(e) => setArrived({ ...edited, [l.productId]: e.target.value })}
                   />
                 ) : l.received != null ? (
                   qty(l.received, l.unit)
