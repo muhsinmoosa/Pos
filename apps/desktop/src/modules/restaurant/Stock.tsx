@@ -780,8 +780,8 @@ function DishAvailability() {
                 </td>
                 <td>{it.categoryId ? catName.get(it.categoryId) : "—"}</td>
                 <td className="num">
-                  {m(o?.price ?? it.price)}
-                  {ov != null ? (
+                  {it.variants.length ? it.variants.map((v) => `${v.name} ${m(v.price)}`).join(" · ") : m(o?.price ?? it.price)}
+                  {it.variants.length ? null : ov != null ? (
                     <span className="badge small">outlet price</span>
                   ) : (
                     o?.zonePrice != null && <span className="badge small">zone price</span>
@@ -807,8 +807,14 @@ function DishAvailability() {
                 <td className="actions">
                   <button
                     className="small"
-                    disabled={!!o?.priceLocked}
-                    title={o?.priceLocked ? "Head office sets prices for every outlet" : undefined}
+                    disabled={!!o?.priceLocked || it.variants.length > 0}
+                    title={
+                      o?.priceLocked
+                        ? "Head office sets prices for every outlet"
+                        : it.variants.length
+                          ? "Sold by variant: its prices are set on the menu or in a price zone"
+                          : undefined
+                    }
                     onClick={() => setPriceFor(it)}
                   >
                     Price

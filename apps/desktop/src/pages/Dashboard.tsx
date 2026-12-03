@@ -33,16 +33,21 @@ const SEVERITY: Record<DashboardAlert["severity"], { cls: string; label: string 
 export function DashboardPage() {
   const { business, store, stores, currency, can } = useSession();
   const bid = business!.id;
-  const [storeId, setStoreId] = useState(can.admin ? "" : (store?.id ?? ""));
+  const [picked, setStoreId] = useState("");
+  // Only owners and admins may ask for every location; a manager always asks for their own.
+  const storeId = can.admin ? picked : (store?.id ?? "");
+  const enabled = can.admin || !!storeId;
   const alerts = useQuery({
     queryKey: ["alerts", bid, storeId],
     queryFn: () => api.alerts(bid, { storeId: storeId || undefined }),
     refetchInterval: 60_000,
+    enabled,
   });
   const sales = useQuery({
     queryKey: ["dashboard-sales", bid, storeId],
     queryFn: () => api.salesReport(bid, { storeId: storeId || undefined }),
     refetchInterval: 60_000,
+    enabled,
   });
   const m = (v: number) => money(v, currency);
   const own = stores.filter((s) => s.businessId === bid);
