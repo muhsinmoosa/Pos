@@ -32,3 +32,9 @@ export function periodRange(p: Period, now = new Date()): { from: string; to: st
     }
   }
 }
+
+/** The whole calendar month a date ("YYYY-MM-DD") falls in: GSTR-1 is filed per month. */
+export function monthRange(date: string): { from: string; to: string } {
+  const [y, m] = date.split("-").map(Number);
+  return { from: `${y}-${pad(m)}-01`, to: localDate(new Date(y, m, 0)) };
+}

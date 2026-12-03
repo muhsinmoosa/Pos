@@ -1,16 +1,18 @@
 import { useState } from "react";
 import { Text } from "react-native";
+import { showError } from "../../src/errors";
 import { api } from "../../src/api";
 import { ErrorText, KV, methodName, Screen, Section, Stat, useLoad, useMoney } from "../../src/core";
 import { formatPercentBps } from "../../src/format";
-import { PERIODS, periodName, periodRange, type Period } from "../../src/reportRange";
+import { monthRange, PERIODS, periodName, periodRange, type Period } from "../../src/reportRange";
+import { shareApiFile, shareText } from "../../src/share";
 import { isBusinessAdmin } from "../../src/roles";
 import { useStore } from "../../src/session";
-import { Chips, Muted } from "../../src/ui";
+import { Button, Chips, Muted } from "../../src/ui";
 import { View } from "react-native";
 import { space } from "../../src/theme";
 
-/** Sales and tax over a period, for this location or all of them. Files (CSV, Tally, GSTR-1) are on the desktop. */
+/** Sales and tax over a period, for this location or all of them, and the files for the accountant (shared from the phone). */
 export default function Reports() {
   const { business, store, roles } = useStore();
   const bid = business!.id;
@@ -21,6 +23,18 @@ export default function Reports() {
   const sales = useLoad(() => api.salesReport(bid, range), [bid, period, scope]);
   const taxR = useLoad(() => api.taxReport(bid, range), [bid, period, scope]);
   const { m } = useMoney();
+  const [busy, setBusy] = useState<string | null>(null);
+  const share = async (key: string, run: () => Promise<void>) => {
+    setBusy(key);
+    try {
+      await run();
+    } catch (e) {
+      showError(e, "Could not export");
+    } finally {
+      setBusy(null);
+    }
+  };
+  const month = monthRange(range.from);
   const d = sales.data;
   const t = taxR.data;
   return (
@@ -75,6 +89,43 @@ export default function Reports() {
           {t.b2b.length ? <Muted>{t.b2b.length} invoices to business customers (B2B)</Muted> : null}
         </Section>
       ) : null}
+      <Section title="Files for the accountant">
+        <Muted>For the period and locations above; GSTR-1 covers the month {month.from.slice(0, 7)}. Share to mail, Drive or Files.</Muted>
+        <Button
+          title="Sales CSV (every invoice line)"
+          variant="secondary"
+          loading={busy === "csv"}
+          disabled={!!busy}
+          onPress={() => share("csv", () => shareApiFile(api.documentsCsvPath(bid, range), `sales_${range.from}_${range.to}.csv`, "text/csv"))}
+        />
+        <Button
+          title="Tally XML"
+          variant="secondary"
+          loading={busy === "tally"}
+          disabled={!!busy}
+          onPress={() => share("tally", () => shareApiFile(api.tallyXmlPath(bid, range), `tally_${range.from}_${range.to}.xml`, "application/xml"))}
+        />
+        <Button
+          title="Journal CSV"
+          variant="secondary"
+          loading={busy === "journal"}
+          disabled={!!busy}
+          onPress={() => share("journal", () => shareApiFile(api.journalCsvPath(bid, range), `journal_${range.from}_${range.to}.csv`, "text/csv"))}
+        />
+        <Button
+          title={`GSTR-1 JSON (${month.from.slice(0, 7)})`}
+          variant="secondary"
+          loading={busy === "gstr1"}
+          disabled={!!busy}
+          onPress={() =>
+            share("gstr1", async () => {
+              const data = await api.gstr1(bid, { ...month, storeId: range.storeId });
+              const [y, mo] = month.from.split("-");
+              await shareText(JSON.stringify(data, null, 2), `GSTR1_${mo}${y}.json`, "application/json");
+            })
+          }
+        />
+      </Section>
       <Text> </Text>
     </Screen>
   );
