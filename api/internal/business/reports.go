@@ -48,21 +48,16 @@ func (s *Service) documents(ctx context.Context, userID string, rq ReportQuery) 
 	if err != nil {
 		return nil, "", err
 	}
-	var enabled []string
-	rows, err := s.pool.Query(ctx, `SELECT module FROM business_modules WHERE business_id = $1`, rq.BusinessID)
+	docs, err := s.moduleDocuments(ctx, module.ReportFilter{BusinessID: rq.BusinessID, StoreIDs: stores, From: rq.From, To: rq.To})
+	return docs, st.Currency, err
+}
+
+// moduleDocuments asks every module that is on for its documents (no permission check), oldest first.
+func (s *Service) moduleDocuments(ctx context.Context, f module.ReportFilter) ([]module.Document, error) {
+	enabled, err := s.enabledModules(ctx, f.BusinessID)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	for rows.Next() {
-		var m string
-		if err := rows.Scan(&m); err != nil {
-			rows.Close()
-			return nil, "", err
-		}
-		enabled = append(enabled, m)
-	}
-	rows.Close()
-	f := module.ReportFilter{BusinessID: rq.BusinessID, StoreIDs: stores, From: rq.From, To: rq.To}
 	var docs []module.Document
 	for _, m := range s.reg.All() {
 		r, ok := m.(module.Reporter)
@@ -71,12 +66,30 @@ func (s *Service) documents(ctx context.Context, userID string, rq ReportQuery) 
 		}
 		d, err := r.Documents(ctx, s.pool, f)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		docs = append(docs, d...)
 	}
 	sort.Slice(docs, func(i, j int) bool { return docs[i].Date.Before(docs[j].Date) })
-	return docs, st.Currency, nil
+	return docs, nil
+}
+
+// enabledModules lists the IDs of the modules a business has on.
+func (s *Service) enabledModules(ctx context.Context, businessID string) ([]string, error) {
+	var enabled []string
+	rows, err := s.pool.Query(ctx, `SELECT module FROM business_modules WHERE business_id = $1`, businessID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		enabled = append(enabled, m)
+	}
+	return enabled, rows.Err()
 }
 
 type Bucket struct {

@@ -57,7 +57,8 @@ export function CustomersPage() {
           {list.data?.items.map((c) => (
             <tr key={c.id} className="clickable" onClick={() => setOpen(c)}>
               <td className="strong">
-                {c.name} {c.messageOptIn && <span className="badge" title="Agreed to messages">✉</span>}
+                {c.name} {c.messageOptIn && <span className="badge" title="Agreed to bills by message">✉</span>}
+                {c.marketingOptIn && <span className="badge" title="Agreed to offers">🎁</span>}
               </td>
               <td>{c.phone}</td>
               <td className="mono">{c.taxId}</td>
@@ -105,6 +106,8 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer: Custome
     notes: customer?.notes ?? "",
     creditLimit: customer ? toMoneyInput(customer.creditLimit, currency) : "0",
     messageOptIn: customer?.messageOptIn ?? false,
+    marketingOptIn: customer?.marketingOptIn ?? false,
+    birthday: customer?.birthday ?? "",
     archived: customer?.archived ?? false,
   });
   const set = (k: keyof typeof f, v: string | boolean) => setF((x) => ({ ...x, [k]: v }));
@@ -162,9 +165,18 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer: Custome
           <span>Notes</span>
           <textarea rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} />
         </label>
+        <label className="field">
+          <span>Birthday (for birthday offers)</span>
+          <input type="date" value={f.birthday} onChange={(e) => set("birthday", e.target.value)} />
+        </label>
+        <div />
         <label className="check span2">
-          <input type="checkbox" checked={f.messageOptIn} onChange={(e) => set("messageOptIn", e.target.checked)} /> Agrees to get bills and offers by
-          WhatsApp/SMS
+          <input type="checkbox" checked={f.messageOptIn} onChange={(e) => set("messageOptIn", e.target.checked)} /> Agrees to get bills and
+          reminders by WhatsApp/SMS
+        </label>
+        <label className="check span2">
+          <input type="checkbox" checked={f.marketingOptIn} onChange={(e) => set("marketingOptIn", e.target.checked)} /> Agrees to get offers by
+          WhatsApp/SMS (untick when they ask to stop)
         </label>
         {customer && owner && (
           <label className="check span2">

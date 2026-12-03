@@ -13,8 +13,8 @@ import (
 	"github.com/muhsinmoosa/pos/api/internal/business/einvoice"
 )
 
-// Routes for the growth features: settings, loyalty points, vouchers, messages, e-invoices, accounting export and
-// payments by UPI QR or card terminal.
+// Routes for the growth features: settings, loyalty points, vouchers, messages, offers, dashboard alerts,
+// e-invoices, accounting export and payments by UPI QR or card terminal.
 func (h *Handlers) registerGrowth(r gin.IRoutes) {
 	uid := func(c *gin.Context) string { return auth.UserFrom(c).ID }
 
@@ -102,6 +102,41 @@ func (h *Handlers) registerGrowth(r gin.IRoutes) {
 			m, err := h.svc.SendReceiptHTTP(c.Request.Context(), uid(c), c.Param("sid"), in)
 			apperr.Reply(c, http.StatusCreated, m, err)
 		}
+	})
+
+	// Offers (campaigns)
+	r.POST("/businesses/:bid/campaigns/preview", func(c *gin.Context) {
+		in, ok := bind[CampaignInput](c)
+		if ok {
+			p, err := h.svc.PreviewCampaign(c.Request.Context(), uid(c), c.Param("bid"), in)
+			apperr.Reply(c, http.StatusOK, p, err)
+		}
+	})
+	r.POST("/businesses/:bid/campaigns", func(c *gin.Context) {
+		in, ok := bind[CampaignInput](c)
+		if ok {
+			k, created, err := h.svc.CreateCampaign(c.Request.Context(), uid(c), c.Param("bid"), in)
+			apperr.Reply(c, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[created], k, err)
+		}
+	})
+	r.GET("/businesses/:bid/campaigns", func(c *gin.Context) {
+		limit, offset := Paging(c)
+		l, err := h.svc.Campaigns(c.Request.Context(), uid(c), c.Param("bid"), limit, offset)
+		apperr.Reply(c, http.StatusOK, l, err)
+	})
+	r.GET("/businesses/:bid/campaigns/:cid", func(c *gin.Context) {
+		k, err := h.svc.GetCampaign(c.Request.Context(), uid(c), c.Param("bid"), c.Param("cid"))
+		apperr.Reply(c, http.StatusOK, k, err)
+	})
+	r.POST("/businesses/:bid/campaigns/:cid/cancel", func(c *gin.Context) {
+		k, err := h.svc.CancelCampaign(c.Request.Context(), uid(c), c.Param("bid"), c.Param("cid"))
+		apperr.Reply(c, http.StatusOK, k, err)
+	})
+
+	// Dashboard alerts
+	r.GET("/businesses/:bid/alerts", func(c *gin.Context) {
+		l, err := h.svc.Alerts(c.Request.Context(), uid(c), c.Param("bid"), c.Query("storeId"))
+		apperr.Reply(c, http.StatusOK, l, err)
 	})
 
 	// E-invoices

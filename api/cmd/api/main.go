@@ -179,7 +179,8 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go outbox.Run(ctx)
-	reg.Run(ctx) // modules' background work
+	go bizSvc.RunCampaigns(ctx) // offers by WhatsApp/SMS, a few at a time
+	reg.Run(ctx)                // modules' background work
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)

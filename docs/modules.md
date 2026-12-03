@@ -5,8 +5,8 @@ locations, staff, plans and permissions, and nothing about any industry. Each in
 
 | Module | For | Store roles it adds | Plan limits it adds |
 |---|---|---|---|
-| `retail` | supermarkets, hypermarkets, groceries, shops (implements `Reporter` and `DocumentFinder`) | cashier | `retail.active_products` (Free: 100) |
-| `restaurant` | restaurants ("hotels"), cafés, cloud kitchens; Swiggy and Zomato orders (implements `Reporter` and `DocumentFinder`: bills and credit notes) | waiter, kitchen, biller | `restaurant.menu_items` (Free: 100) |
+| `retail` | supermarkets, hypermarkets, groceries, shops (implements `Reporter`, `DocumentFinder` and `Alerter`) | cashier | `retail.active_products` (Free: 100) |
+| `restaurant` | restaurants ("hotels"), cafés, cloud kitchens; Swiggy and Zomato orders (implements `Reporter` and `DocumentFinder`: bills and credit notes; `Alerter`) | waiter, kitchen, biller | `restaurant.menu_items` (Free: 100) |
 
 A business turns on the modules it uses (`business_modules`). A restaurant with a packaged-snacks counter runs
 `restaurant` and `retail` in the same outlet, and one person can hold several roles there (waiter and cashier). A module that is
@@ -73,6 +73,19 @@ onPaid={(intent) => …intentId: intent.id} onClose />`), `lib/hardware/print.ts
 (`showOnCustomerDisplay({storeName, currency, lines, total, message, qr})` when the cart changes, `null` to clear)
 and `lib/hardware/scale.ts` (`watchScale(baudRate, onWeight)`, `deviceConfig().scale.enabled`). Mobile:
 `src/TakePayment.tsx` (same props plus `visible`) and `src/QrView.tsx`.
+
+## Dashboard alerts (`module.Alerter`)
+
+Optional, like `Reporter`: `Alerts(ctx, q, module.AlertFilter{BusinessID, StoreIDs, Now}) ([]module.Alert, error)`
+lists what needs the owner's attention, one `Alert` per store and kind: `Module`, `Kind` (stable key), `Severity`
+(`module.SeverityCritical` | `SeverityWarning` | `SeverityInfo`), `StoreID`, `Title`, `Detail` (a few names),
+`Count` and `Target` (`"<module>.<screen>"`, which the apps map to a screen). The core adds its own (customers over
+their credit limit or with dues unpaid for 30 days, shifts closed with a cash difference, five or more refunds and
+voids at a store today), fills in `StoreName`, sorts by severity and serves them at `GET /businesses/:bid/alerts`
+(`storeId`; `can_view_reports`). `module.Querier` gives one row, so build the rows with `json_agg` and decode them
+with `module.AlertRows`; `module.AlertNames` writes "Milk, Bread and 4 more". Retail: low stock against the reorder
+level, expired and near-expiry batches, transfers to receive. Restaurant: ingredients at or below their reorder
+level, indents for a central kitchen, kitchen transfers to receive.
 
 ## Adding a module (example: `fashion` for clothing stores)
 
