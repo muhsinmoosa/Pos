@@ -63,10 +63,10 @@ tests:
         assertions: { can_approve: true, can_view_reports: true }
       - user: user:adam
         object: business:acme
-        assertions: { can_manage_customers: true, can_view_reports: true, can_view_audit: true }
+        assertions: { can_manage_customers: true, can_view_reports: true, can_view_audit: true, can_send_offers: true }
       - user: user:mia
         object: business:acme
-        assertions: { can_manage_customers: false, can_view_reports: false }
+        assertions: { can_manage_customers: false, can_view_reports: false, can_send_offers: false }
   - name: suppliers and purchasing
     check:
       - user: user:mia

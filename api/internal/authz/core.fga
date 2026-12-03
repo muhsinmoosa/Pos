@@ -33,6 +33,8 @@ type business
     define can_view_audit: owner or admin
     # Suppliers and what we owe them (purchases themselves are module permissions).
     define can_manage_suppliers: owner or admin
+    # Offers to customers by WhatsApp/SMS (campaigns).
+    define can_send_offers: owner or admin
 
 # A location of a business (shop, branch, restaurant outlet). Modules add their roles (cashier, receptionist…) and
 # permissions with `extend type store`.

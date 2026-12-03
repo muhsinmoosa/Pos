@@ -123,6 +123,9 @@ type outgoing struct {
 	phone, key, refModule, refID            string
 	vars                                    map[string]string
 	force                                   bool // the customer asked at the counter: no opt-in needed
+	// Offers (campaigns): the consent asked for is marketing_opt_in, and the text is the campaign's own.
+	marketing bool
+	body      *MessageTemplate
 }
 
 // send renders the template, checks settings and consent, sends through the channel's provider and logs it.
@@ -150,13 +153,18 @@ func (s *Service) send(ctx context.Context, o outgoing) (MessageRecord, error) {
 		if o.vars["name"] == "" {
 			o.vars["name"] = c.Name
 		}
-		if !c.MessageOptIn && !o.force {
+		switch {
+		case o.marketing && !c.MarketingOptIn:
+			skip = "the customer has not agreed to offers"
+		case !o.marketing && !c.MessageOptIn && !o.force:
 			skip = "the customer has not agreed to messages"
 		}
 	}
 	rec.Recipient = messaging.Phone(phone, st.Country)
-	t, err := s.template(ctx, o.businessID, o.key, channel)
-	if err != nil {
+	var t MessageTemplate
+	if o.body != nil {
+		t = *o.body
+	} else if t, err = s.template(ctx, o.businessID, o.key, channel); err != nil {
 		return rec, err
 	}
 	body, params := messaging.Render(t.Body, o.vars)

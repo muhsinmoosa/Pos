@@ -19,28 +19,32 @@ import (
 // later with PayDues. balance > 0 is what they owe.
 
 type Customer struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Phone        string    `json:"phone"`
-	Email        string    `json:"email"`
-	TaxID        string    `json:"taxId"`  // their GSTIN/VAT number: makes their invoices B2B
-	Region       string    `json:"region"` // their state, for place of supply
-	Address      string    `json:"address"`
-	Notes        string    `json:"notes"`
-	CreditLimit  int64     `json:"creditLimit"`
-	Balance      int64     `json:"balance"`
-	Points       int64     `json:"points"`       // loyalty points
-	MessageOptIn bool      `json:"messageOptIn"` // agreed to bills and offers by WhatsApp/SMS
-	Archived     bool      `json:"archived"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Phone        string `json:"phone"`
+	Email        string `json:"email"`
+	TaxID        string `json:"taxId"`  // their GSTIN/VAT number: makes their invoices B2B
+	Region       string `json:"region"` // their state, for place of supply
+	Address      string `json:"address"`
+	Notes        string `json:"notes"`
+	CreditLimit  int64  `json:"creditLimit"`
+	Balance      int64  `json:"balance"`
+	Points       int64  `json:"points"`       // loyalty points
+	MessageOptIn bool   `json:"messageOptIn"` // agreed to bills and reminders by WhatsApp/SMS
+	// MarketingOptIn: agreed to offers (campaigns); turning it off is the customer's opt-out.
+	MarketingOptIn bool      `json:"marketingOptIn"`
+	Birthday       *string   `json:"birthday"` // YYYY-MM-DD, for birthday offers
+	Archived       bool      `json:"archived"`
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
-const customerCols = `id, name, phone, email, tax_id, region, address, notes, credit_limit, balance, points, message_opt_in, archived, created_at`
+const customerCols = `id, name, phone, email, tax_id, region, address, notes, credit_limit, balance, points, message_opt_in,
+	marketing_opt_in, to_char(birthday, 'YYYY-MM-DD'), archived, created_at`
 
 func scanCustomer(row pgx.Row) (Customer, error) {
 	var c Customer
 	err := row.Scan(&c.ID, &c.Name, &c.Phone, &c.Email, &c.TaxID, &c.Region, &c.Address, &c.Notes, &c.CreditLimit,
-		&c.Balance, &c.Points, &c.MessageOptIn, &c.Archived, &c.CreatedAt)
+		&c.Balance, &c.Points, &c.MessageOptIn, &c.MarketingOptIn, &c.Birthday, &c.Archived, &c.CreatedAt)
 	return c, err
 }
 
@@ -54,7 +58,10 @@ type CustomerInput struct {
 	Notes        string `json:"notes"`
 	CreditLimit  int64  `json:"creditLimit"`
 	MessageOptIn bool   `json:"messageOptIn"`
-	Archived     bool   `json:"archived"`
+	// MarketingOptIn and Birthday: nil keeps what the customer has (older apps don't send them).
+	MarketingOptIn *bool   `json:"marketingOptIn"`
+	Birthday       *string `json:"birthday"` // YYYY-MM-DD; "" clears it
+	Archived       bool    `json:"archived"`
 }
 
 func (in *CustomerInput) clean() error {
@@ -91,7 +98,32 @@ func (in *CustomerInput) clean() error {
 	if in.CreditLimit < 0 {
 		return apperr.Invalidf("creditLimit", "can't be negative")
 	}
+	if in.Birthday != nil {
+		b := strings.TrimSpace(*in.Birthday)
+		if b != "" {
+			d, err := time.Parse("2006-01-02", b)
+			if err != nil || d.After(time.Now()) || d.Year() < 1900 {
+				return apperr.Invalidf("birthday", "a date like 1990-05-14")
+			}
+		}
+		in.Birthday = &b
+	}
 	return nil
+}
+
+// marketing and birthday are what to store: the input's, or the customer's own when the input leaves them out.
+func (in CustomerInput) marketing(old Customer) (bool, *string) {
+	m, b := old.MarketingOptIn, old.Birthday
+	if in.MarketingOptIn != nil {
+		m = *in.MarketingOptIn
+	}
+	if in.Birthday != nil {
+		b = in.Birthday
+		if *b == "" {
+			b = nil
+		}
+	}
+	return m, b
 }
 
 // customerAccess: business owners/admins, and staff of any of the business's stores.
@@ -173,9 +205,10 @@ func (s *Service) CreateCustomer(ctx context.Context, userID, businessID string,
 			return Customer{}, err
 		}
 	}
-	c, err := scanCustomer(s.pool.QueryRow(ctx, `INSERT INTO customers (business_id, name, phone, email, tax_id, region, address, notes, credit_limit, message_opt_in)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+customerCols,
-		businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.MessageOptIn))
+	marketing, birthday := in.marketing(Customer{})
+	c, err := scanCustomer(s.pool.QueryRow(ctx, `INSERT INTO customers (business_id, name, phone, email, tax_id, region, address, notes, credit_limit,
+		message_opt_in, marketing_opt_in, birthday) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::date) RETURNING `+customerCols,
+		businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.MessageOptIn, marketing, birthday))
 	return c, phoneConflict(err)
 }
 
@@ -199,10 +232,12 @@ func (s *Service) UpdateCustomer(ctx context.Context, userID, businessID, id str
 			return Customer{}, err
 		}
 	}
+	marketing, birthday := in.marketing(old)
 	c, err := scanCustomer(s.pool.QueryRow(ctx, `UPDATE customers SET name = $3, phone = $4, email = $5, tax_id = $6, region = $7,
-		address = $8, notes = $9, credit_limit = $10, archived = $11, message_opt_in = $12, updated_at = now()
-		WHERE id = $1 AND business_id = $2 RETURNING `+customerCols,
-		id, businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.Archived, in.MessageOptIn))
+		address = $8, notes = $9, credit_limit = $10, archived = $11, message_opt_in = $12, marketing_opt_in = $13, birthday = $14::date,
+		updated_at = now() WHERE id = $1 AND business_id = $2 RETURNING `+customerCols,
+		id, businessID, in.Name, in.Phone, in.Email, in.TaxID, in.Region, in.Address, in.Notes, in.CreditLimit, in.Archived, in.MessageOptIn,
+		marketing, birthday))
 	return c, phoneConflict(err)
 }
 
