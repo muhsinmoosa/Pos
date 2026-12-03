@@ -28,7 +28,10 @@ type Integrations struct {
 	Messaging map[string]messaging.Provider // "whatsapp", "sms"
 	EInvoice  map[string]einvoice.Provider  // "sandbox", "gsp"
 	Terminals map[string]payments.Terminal  // "sandbox", "pinelabs", "razorpay_pos"
-	// Seals businesses' terminal credentials (PAYMENTS_SECRET); nil = providers that need credentials can't be set up.
+	// Providers that make a UPI QR code and confirm the payment: "sandbox", "razorpay". A business's credentials are
+	// saved by provider name, so a name used here and in Terminals must not ask for account fields in both.
+	UPIQR map[string]payments.QR
+	// Seals businesses' provider credentials (PAYMENTS_SECRET); nil = providers that need credentials can't be set up.
 	Sealer *payments.Sealer
 }
 
@@ -41,13 +44,20 @@ func DevIntegrations() Integrations {
 		Messaging: map[string]messaging.Provider{"whatsapp": l, "sms": l},
 		EInvoice:  map[string]einvoice.Provider{"sandbox": einvoice.Sandbox{}},
 		Terminals: map[string]payments.Terminal{"sandbox": &payments.Sandbox{}},
+		UPIQR:     map[string]payments.QR{"sandbox": &payments.SandboxQR{}},
 		Sealer:    sealer,
 	}
 }
 
 // SetIntegrations replaces the providers (call once at start-up).
 func (s *Service) SetIntegrations(in Integrations) {
-	slog.Info("integrations", "channels", keys(in.Messaging), "einvoice", keys(in.EInvoice), "terminals", keys(in.Terminals))
+	slog.Info("integrations", "channels", keys(in.Messaging), "einvoice", keys(in.EInvoice), "terminals", keys(in.Terminals),
+		"upiQr", keys(in.UPIQR))
+	for name, q := range in.UPIQR {
+		if len(q.Fields()) > 0 && hasAccountFields(in.Terminals[name]) {
+			slog.Error("integrations: a UPI QR provider and a card terminal provider share a name and would share credentials", "name", name)
+		}
+	}
 	s.integ = in
 }
 
@@ -93,6 +103,9 @@ type AccountingSettings struct {
 type PaymentSettings struct {
 	UPIVPA   string `json:"upiVpa"`   // UPI ID for dynamic QR codes, e.g. kochimart@okaxis
 	UPIPayee string `json:"upiPayee"` // name shown in the payer's app; default the business name
+	// Who says a UPI QR payment arrived: "" = the cashier (QR from UPIVPA), else a provider of Integrations.UPIQR,
+	// which makes the QR code and confirms the payment (UPIVPA isn't used then).
+	UPIProvider string `json:"upiProvider"`
 	// The older one-terminal form (provider + device ID); still accepted, read as one entry of Terminals.
 	Terminal   string `json:"terminal,omitempty"`
 	TerminalID string `json:"terminalId,omitempty"`
@@ -146,8 +159,11 @@ type GrowthSettings struct {
 		Terminals         []string `json:"terminals"`
 		// What each terminal provider asks for (account fields once per business, device fields per terminal).
 		TerminalFields map[string][]payments.Field `json:"terminalFields"`
-		LedgerRoles    []string                    `json:"ledgerRoles"`
-		EInvoiceKind   string                      `json:"einvoiceKind"` // what e-invoicing means in the business's country, "" = none built in
+		// UPI QR providers that confirm payments, and the account fields each asks for.
+		UPIProviders      []string                    `json:"upiProviders"`
+		UPIProviderFields map[string][]payments.Field `json:"upiProviderFields"`
+		LedgerRoles       []string                    `json:"ledgerRoles"`
+		EInvoiceKind      string                      `json:"einvoiceKind"` // what e-invoicing means in the business's country, "" = none built in
 	} `json:"available"`
 }
 
@@ -198,6 +214,15 @@ func (s *Service) growth(ctx context.Context, q module.Querier, businessID strin
 		}
 		g.Available.TerminalFields[name] = f
 	}
+	g.Available.UPIProviderFields = map[string][]payments.Field{}
+	for name, q := range s.integ.UPIQR {
+		f := q.Fields()
+		if f == nil {
+			f = []payments.Field{}
+		}
+		g.Available.UPIProviderFields[name] = f
+	}
+	g.Available.UPIProviders = keys(s.integ.UPIQR)
 	g.Available.Channels = keys(s.integ.Messaging)
 	g.Available.EInvoiceProviders = keys(s.integ.EInvoice)
 	g.Available.Terminals = keys(s.integ.Terminals)
@@ -345,6 +370,9 @@ func (s *Service) cleanPayments(ctx context.Context, businessID string, p *Payme
 	if utf8.RuneCountInString(p.UPIPayee) > 60 {
 		return storedPayments{}, apperr.Invalidf("upiPayee", "too long")
 	}
+	if p.UPIProvider != "" && s.integ.UPIQR[p.UPIProvider] == nil {
+		return storedPayments{}, apperr.Invalidf("upiProvider", "not offered by this server")
+	}
 	if p.Terminal != "" && s.integ.Terminals[p.Terminal] == nil {
 		return storedPayments{}, apperr.Invalidf("terminal", "not offered by this server")
 	}
@@ -371,21 +399,18 @@ func (s *Service) cleanPayments(ctx context.Context, businessID string, p *Payme
 			delete(sealed, provider)
 			continue
 		}
-		t := s.integ.Terminals[provider]
-		if t == nil {
+		fields, ok := s.accountFields(provider)
+		if !ok {
 			return storedPayments{}, apperr.Invalidf("credentials", provider+" is not offered by this server")
 		}
 		if s.integ.Sealer == nil {
-			return storedPayments{}, apperr.Invalidf("credentials", "this server can't store terminal credentials (PAYMENTS_SECRET)")
+			return storedPayments{}, apperr.Invalidf("credentials", "this server can't store provider credentials (PAYMENTS_SECRET)")
 		}
 		creds, err := s.integ.Sealer.Open(sealed[provider])
 		if err != nil {
 			creds = map[string]string{} // unreadable (secret changed): start again
 		}
-		for _, f := range t.Fields() {
-			if f.Device {
-				continue
-			}
+		for _, f := range fields {
 			if v := strings.TrimSpace(in[f.Name]); v != "" {
 				if len(v) > 500 {
 					return storedPayments{}, apperr.Invalidf("credentials."+provider+"."+f.Name, "too long")
@@ -405,8 +430,31 @@ func (s *Service) cleanPayments(ctx context.Context, businessID string, p *Payme
 			return storedPayments{}, apperr.Invalidf("credentials."+ct.Provider, "enter the business's "+ct.Provider+" account first")
 		}
 	}
+	if q := s.integ.UPIQR[p.UPIProvider]; q != nil && len(q.Fields()) > 0 && sealed[p.UPIProvider] == nil {
+		return storedPayments{}, apperr.Invalidf("credentials."+p.UPIProvider, "enter the business's "+p.UPIProvider+" account first")
+	}
 	p.Credentials, p.Connected = nil, nil
 	return storedPayments{PaymentSettings: *p, Sealed: sealed}, nil
+}
+
+// accountFields are the credentials a provider (a card terminal's or a UPI QR one) asks of a business; ok is false
+// when the server doesn't offer it.
+func (s *Service) accountFields(provider string) (fields []payments.Field, ok bool) {
+	if t := s.integ.Terminals[provider]; t != nil {
+		ok = true
+		for _, f := range t.Fields() {
+			if !f.Device {
+				fields = append(fields, f)
+			}
+		}
+	}
+	if q := s.integ.UPIQR[provider]; q != nil {
+		ok = true
+		if len(fields) == 0 {
+			fields = q.Fields()
+		}
+	}
+	return fields, ok
 }
 
 func hasAccountFields(t payments.Terminal) bool {

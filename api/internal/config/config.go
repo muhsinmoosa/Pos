@@ -81,7 +81,10 @@ type Integrations struct {
 	// Card terminals: each provider is offered when its API URL is set; businesses enter their own credentials,
 	// sealed with PaymentsSecret (required in production when a provider is offered).
 	PineLabsURL, EzetapURL string
-	PaymentsSecret         string
+	// UPI QR codes confirmed by a provider: Razorpay's QR Codes API, offered when its URL is set
+	// (https://api.razorpay.com); businesses enter their own key ID and secret, sealed the same way.
+	RazorpayURL    string
+	PaymentsSecret string
 }
 
 type OpenFGA struct {
@@ -149,11 +152,12 @@ func Load() (Config, error) {
 		GSPAuthToken:          os.Getenv("EINVOICE_GSP_AUTH_TOKEN"),
 		PineLabsURL:           os.Getenv("PINELABS_API_URL"),
 		EzetapURL:             os.Getenv("EZETAP_API_URL"),
+		RazorpayURL:           os.Getenv("RAZORPAY_API_URL"),
 		PaymentsSecret:        os.Getenv("PAYMENTS_SECRET"),
 	}
 	if c.Integrations.PaymentsSecret == "" {
-		if c.Production && (c.Integrations.PineLabsURL != "" || c.Integrations.EzetapURL != "") {
-			return c, fmt.Errorf("production needs PAYMENTS_SECRET when a card terminal provider is configured")
+		if c.Production && (c.Integrations.PineLabsURL != "" || c.Integrations.EzetapURL != "" || c.Integrations.RazorpayURL != "") {
+			return c, fmt.Errorf("production needs PAYMENTS_SECRET when a card terminal or UPI QR provider is configured")
 		}
 		c.Integrations.PaymentsSecret = "development-only-payments-secret"
 	}

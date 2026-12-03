@@ -17,26 +17,31 @@ import (
 // shows the QR (Link) or waits for the terminal, and once it has succeeded sends the module's payment with the
 // intent's ID; the module calls UsePaymentIntent in its transaction so one intent pays only once.
 //
-// UPI QR payments are confirmed by the cashier when the payment shows on the business's UPI app (or later by a
-// payment provider's webhook); card payments are confirmed by polling the terminal provider.
+// A UPI QR payment is confirmed by the cashier when it shows on the business's UPI app, or, when the business chose
+// a UPI provider (settings: upiProvider), by that provider: it makes the QR code and is polled for the result, like
+// a card terminal's provider.
 
 type PaymentIntent struct {
-	ID          string    `json:"id"`
-	StoreID     string    `json:"storeId"`
-	Method      string    `json:"method"` // upi | card
-	Provider    string    `json:"provider"`
-	Amount      int64     `json:"amount"`
-	Currency    string    `json:"currency"`
-	Status      string    `json:"status"` // pending, succeeded, failed, cancelled
-	RefModule   string    `json:"refModule"`
-	RefID       string    `json:"refId"`
-	RefNo       string    `json:"refNo"`
-	Link        string    `json:"link"` // upi://pay… to show as a QR code
-	ProviderRef string    `json:"providerRef"`
-	Terminal    string    `json:"terminal"` // card: our ID of the terminal (settings)
-	Error       string    `json:"error"`
-	UsedBy      string    `json:"usedBy"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID        string `json:"id"`
+	StoreID   string `json:"storeId"`
+	Method    string `json:"method"` // upi | card
+	Provider  string `json:"provider"`
+	Amount    int64  `json:"amount"`
+	Currency  string `json:"currency"`
+	Status    string `json:"status"` // pending, succeeded, failed, cancelled
+	RefModule string `json:"refModule"`
+	RefID     string `json:"refId"`
+	RefNo     string `json:"refNo"`
+	Link      string `json:"link"` // upi://pay… to show as a QR code (cashier-confirmed UPI)
+	// A provider's QR code as a picture (data: URI) to show as it is. Sent once, by StartPayment.
+	QRImage string `json:"qrImage"`
+	// The provider reports the result (cards, a UPI provider's QR): poll the payment; the cashier can't confirm it.
+	ProviderConfirmed bool      `json:"providerConfirmed"`
+	ProviderRef       string    `json:"providerRef"`
+	Terminal          string    `json:"terminal"` // card: our ID of the terminal (settings)
+	Error             string    `json:"error"`
+	UsedBy            string    `json:"usedBy"`
+	CreatedAt         time.Time `json:"createdAt"`
 }
 
 const intentCols = `id, store_id, method, provider, amount, currency, status, ref_module, ref_id, ref_no, link, provider_ref, terminal, error, used_by, created_at`
@@ -45,8 +50,22 @@ func scanIntent(row pgx.Row) (PaymentIntent, error) {
 	var p PaymentIntent
 	err := row.Scan(&p.ID, &p.StoreID, &p.Method, &p.Provider, &p.Amount, &p.Currency, &p.Status, &p.RefModule, &p.RefID, &p.RefNo,
 		&p.Link, &p.ProviderRef, &p.Terminal, &p.Error, &p.UsedBy, &p.CreatedAt)
+	p.ProviderConfirmed = p.Method == "card" || p.viaQRProvider()
+	if p.viaQRProvider() {
+		p.Link = "" // the provider's own link to the picture: not something to draw as a QR code
+	}
 	return p, err
 }
+
+// cashierUPI is the provider name of UPI QR codes we build from the business's UPI ID and the cashier confirms.
+const cashierUPI = "upi_qr"
+
+// qrLife is how long a provider's QR code takes money. Razorpay's pages disagree on the shortest time allowed
+// (2 or 15 minutes), so stay above both.
+const qrLife = 16 * time.Minute
+
+// viaQRProvider: a UPI payment whose QR code a provider made and confirms.
+func (p PaymentIntent) viaQRProvider() bool { return p.Method == "upi" && p.Provider != cashierUPI }
 
 type StartPaymentInput struct {
 	Method    string `json:"method"` // upi | card
@@ -81,7 +100,7 @@ func (s *Service) StartPayment(ctx context.Context, userID, storeID string, in S
 	pi := PaymentIntent{ID: id, Method: in.Method, Amount: in.Amount, Currency: seller.Currency, Status: payments.Pending}
 	switch in.Method {
 	case "upi":
-		if g.Payments.UPIVPA == "" {
+		if g.Payments.UPIProvider == "" && g.Payments.UPIVPA == "" {
 			return PaymentIntent{}, apperr.Invalidf("upiVpa", "set the business's UPI ID in settings first")
 		}
 		payee := g.Payments.UPIPayee
@@ -92,8 +111,21 @@ func (s *Service) StartPayment(ctx context.Context, userID, storeID string, in S
 		if in.RefNo == "" {
 			note = seller.StoreName
 		}
-		pi.Provider = "upi_qr"
-		pi.Link = payments.UPILink(g.Payments.UPIVPA, payee, in.Amount, seller.Currency, note, strings.ReplaceAll(id, "-", ""))
+		if g.Payments.UPIProvider == "" {
+			pi.Provider = cashierUPI
+			pi.Link = payments.UPILink(g.Payments.UPIVPA, payee, in.Amount, seller.Currency, note, strings.ReplaceAll(id, "-", ""))
+			break
+		}
+		q, acct, err := s.qrAccount(ctx, seller.ID, g.Payments.UPIProvider)
+		if err != nil {
+			return PaymentIntent{}, err
+		}
+		code, err := q.Create(ctx, acct, payments.Charge{ID: id, Amount: in.Amount, Currency: seller.Currency, Ref: in.RefNo},
+			payee, note, time.Now().Add(qrLife))
+		if err != nil {
+			return PaymentIntent{}, &apperr.Conflict{Field: "upiProvider", Message: "couldn't make the QR code: " + err.Error()}
+		}
+		pi.Provider, pi.ProviderRef, pi.Link, pi.QRImage = g.Payments.UPIProvider, code.Ref, code.URL, code.Image
 	case "card":
 		ct, err := pickTerminal(g.Payments.Terminals, storeID, in.Terminal)
 		if err != nil {
@@ -112,10 +144,12 @@ func (s *Service) StartPayment(ctx context.Context, userID, storeID string, in S
 	default:
 		return PaymentIntent{}, apperr.Invalidf("method", "upi or card")
 	}
-	return scanIntent(s.pool.QueryRow(ctx, `INSERT INTO payment_intents (id, business_id, store_id, method, provider, amount, currency, status,
+	saved, err := scanIntent(s.pool.QueryRow(ctx, `INSERT INTO payment_intents (id, business_id, store_id, method, provider, amount, currency, status,
 		ref_module, ref_id, ref_no, link, provider_ref, terminal, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $11, $12, $13, $14)
 		RETURNING `+intentCols, id, seller.ID, storeID, pi.Method, pi.Provider, pi.Amount, pi.Currency, in.RefModule, in.RefID, in.RefNo,
 		pi.Link, pi.ProviderRef, pi.Terminal, userID))
+	saved.QRImage = pi.QRImage
+	return saved, err
 }
 
 // pickTerminal finds the card terminal for a counter: the one asked for, else the store's only one.
@@ -150,19 +184,61 @@ func (s *Service) terminalAccount(ctx context.Context, businessID string, ct Car
 	if !hasAccountFields(t) {
 		return t, acct, nil
 	}
-	var sealed []byte
-	err := s.pool.QueryRow(ctx, `SELECT decode(payments->'sealed'->>$2, 'base64') FROM business_settings WHERE business_id = $1`,
-		businessID, ct.Provider).Scan(&sealed)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var err error
+	if acct.Creds, err = s.providerCreds(ctx, businessID, ct.Provider); err != nil {
 		return nil, acct, err
 	}
-	if len(sealed) == 0 || s.integ.Sealer == nil {
-		return nil, acct, apperr.Invalidf("credentials."+ct.Provider, "enter the business's "+ct.Provider+" account in settings first")
-	}
-	if acct.Creds, err = s.integ.Sealer.Open(sealed); err != nil {
-		return nil, acct, &apperr.Conflict{Field: "credentials." + ct.Provider, Message: err.Error()}
-	}
 	return t, acct, nil
+}
+
+// qrAccount returns a UPI QR provider and the business's credentials at it.
+func (s *Service) qrAccount(ctx context.Context, businessID, provider string) (payments.QR, payments.Account, error) {
+	q := s.integ.UPIQR[provider]
+	if q == nil {
+		return nil, payments.Account{}, apperr.Invalidf("upiProvider", provider+" is not offered by this server")
+	}
+	acct := payments.Account{Creds: map[string]string{}}
+	if len(q.Fields()) == 0 {
+		return q, acct, nil
+	}
+	var err error
+	if acct.Creds, err = s.providerCreds(ctx, businessID, provider); err != nil {
+		return nil, acct, err
+	}
+	return q, acct, nil
+}
+
+// providerCreds opens the business's sealed credentials at a provider.
+func (s *Service) providerCreds(ctx context.Context, businessID, provider string) (map[string]string, error) {
+	var sealed []byte
+	err := s.pool.QueryRow(ctx, `SELECT decode(payments->'sealed'->>$2, 'base64') FROM business_settings WHERE business_id = $1`,
+		businessID, provider).Scan(&sealed)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if len(sealed) == 0 || s.integ.Sealer == nil {
+		return nil, apperr.Invalidf("credentials."+provider, "enter the business's "+provider+" account in settings first")
+	}
+	creds, err := s.integ.Sealer.Open(sealed)
+	if err != nil {
+		return nil, &apperr.Conflict{Field: "credentials." + provider, Message: err.Error()}
+	}
+	return creds, nil
+}
+
+// intentQR finds the provider and account of a provider-confirmed UPI intent (nil when the business has dropped
+// the provider's account since).
+func (s *Service) intentQR(ctx context.Context, p PaymentIntent) (payments.QR, payments.Account, payments.Charge) {
+	c := payments.Charge{ID: p.ID, Amount: p.Amount, Currency: p.Currency, Ref: p.RefNo}
+	bid, err := s.StoreBusiness(ctx, p.StoreID)
+	if err != nil {
+		return nil, payments.Account{}, c
+	}
+	q, acct, err := s.qrAccount(ctx, bid, p.Provider)
+	if err != nil {
+		return nil, acct, c
+	}
+	return q, acct, c
 }
 
 // intentTerminal finds the provider and account an existing card intent was started on (nil when the terminal was
@@ -212,17 +288,26 @@ func (s *Service) setIntent(ctx context.Context, id, from, status, msg string) (
 	return p, err
 }
 
-// PaymentStatus returns an intent, asking the card terminal provider while it is pending.
+// PaymentStatus returns an intent, asking its provider (a card terminal's or a UPI QR one) while it is pending.
 func (s *Service) PaymentStatus(ctx context.Context, userID, storeID, id string) (PaymentIntent, error) {
 	p, err := s.intent(ctx, userID, storeID, id)
-	if err != nil || p.Status != payments.Pending || p.Method != "card" {
+	if err != nil || p.Status != payments.Pending || !p.ProviderConfirmed {
 		return p, err
 	}
-	t, acct, c := s.intentTerminal(ctx, p)
-	if t == nil {
-		return p, nil // the cashier can cancel it
+	var st, msg string
+	if p.viaQRProvider() {
+		q, acct, c := s.intentQR(ctx, p)
+		if q == nil {
+			return p, nil // the cashier can cancel it
+		}
+		st, msg, err = q.Status(ctx, acct, c, p.ProviderRef)
+	} else {
+		t, acct, c := s.intentTerminal(ctx, p)
+		if t == nil {
+			return p, nil // the cashier can cancel it
+		}
+		st, msg, err = t.Status(ctx, acct, c, p.ProviderRef)
 	}
-	st, msg, err := t.Status(ctx, acct, c, p.ProviderRef)
 	if err != nil || st == payments.Pending {
 		return p, nil // try again later
 	}
@@ -233,7 +318,8 @@ func (s *Service) PaymentStatus(ctx context.Context, userID, storeID, id string)
 }
 
 // ConfirmPayment: the cashier saw a UPI QR payment arrive. Audited, since it releases goods without a provider's
-// confirmation.
+// confirmation. Not for a provider's QR code: the provider says when that is paid (the cashier can cancel it and
+// take the money another way).
 func (s *Service) ConfirmPayment(ctx context.Context, userID, storeID, id string) (PaymentIntent, error) {
 	p, err := s.intent(ctx, userID, storeID, id)
 	if err != nil {
@@ -241,6 +327,9 @@ func (s *Service) ConfirmPayment(ctx context.Context, userID, storeID, id string
 	}
 	if p.Method != "upi" {
 		return p, apperr.Invalidf("method", "card payments are confirmed by the terminal")
+	}
+	if p.viaQRProvider() {
+		return p, apperr.Invalidf("method", "this QR payment is confirmed by the provider: wait for it, or cancel and take the payment another way")
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE payment_intents SET status = 'succeeded', updated_at = now() WHERE id = $1 AND status = 'pending'`, id)
@@ -277,6 +366,25 @@ func (s *Service) CancelPayment(ctx context.Context, userID, storeID, id string)
 					return p, err
 				}
 				return p, &apperr.Conflict{Field: "status", Message: "the card was already charged: finish the payment instead"}
+			}
+		}
+	}
+	if p.viaQRProvider() && p.Status == payments.Pending {
+		if q, acct, c := s.intentQR(ctx, p); q != nil {
+			if err := q.Close(ctx, acct, c, p.ProviderRef); err != nil {
+				// The provider may be out of reach (cancel here anyway: the code stops taking money within qrLife) or
+				// the customer has just paid: then the payment wins.
+				paid := errors.Is(err, payments.ErrQRPaid)
+				if !paid {
+					st, _, serr := q.Status(ctx, acct, c, p.ProviderRef)
+					paid = serr == nil && st == payments.Succeeded
+				}
+				if paid {
+					if _, err := s.setIntent(ctx, id, payments.Pending, payments.Succeeded, ""); err != nil {
+						return p, err
+					}
+					return p, &apperr.Conflict{Field: "status", Message: "the customer has already paid: finish the payment instead"}
+				}
 			}
 		}
 	}

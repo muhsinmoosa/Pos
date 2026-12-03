@@ -75,7 +75,7 @@ func moduleSettings(cfg config.Config) (modules.Settings, error) {
 // integrations turns config into the growth features' providers (messages, e-invoices, card terminals).
 func integrations(cfg config.Integrations) (business.Integrations, error) {
 	in := business.Integrations{Messaging: map[string]messaging.Provider{}, EInvoice: map[string]einvoice.Provider{},
-		Terminals: map[string]payments.Terminal{}}
+		Terminals: map[string]payments.Terminal{}, UPIQR: map[string]payments.QR{}}
 	if cfg.Sandbox {
 		in = business.DevIntegrations()
 	}
@@ -93,6 +93,9 @@ func integrations(cfg config.Integrations) (business.Integrations, error) {
 	}
 	if cfg.EzetapURL != "" {
 		in.Terminals["razorpay_pos"] = payments.Ezetap{BaseURL: cfg.EzetapURL}
+	}
+	if cfg.RazorpayURL != "" {
+		in.UPIQR["razorpay"] = payments.RazorpayQR{BaseURL: cfg.RazorpayURL}
 	}
 	sealer, err := payments.NewSealer(cfg.PaymentsSecret)
 	if err != nil {
