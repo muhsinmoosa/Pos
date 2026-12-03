@@ -426,7 +426,7 @@ func (s *Service) CancelCampaign(ctx context.Context, userID, businessID, id str
 		if c.Status != "sending" {
 			return &apperr.Conflict{Field: "status", Message: "this campaign has finished"}
 		}
-		// Waits for a recipient being sent right now (its row is locked) so the counts stay right.
+		// A recipient being sent right now ('sending') still gets their message and is counted when it's done.
 		if _, err := tx.Exec(ctx, `UPDATE campaign_recipients SET status = 'cancelled', updated_at = now()
 			WHERE campaign_id = $1 AND status = 'pending'`, id); err != nil {
 			return err
@@ -464,6 +464,9 @@ func (s *Service) RunCampaigns(ctx context.Context) {
 // ProcessCampaigns sends up to max pending campaign messages and finishes campaigns with none left. It returns
 // how many recipients it handled. Several API instances can run it at once (rows are claimed with SKIP LOCKED).
 func (s *Service) ProcessCampaigns(ctx context.Context, max int) (int, error) {
+	if err := s.recoverCampaigns(ctx); err != nil {
+		return 0, err
+	}
 	n := 0
 	for n < max {
 		ok, err := s.sendOne(ctx)
@@ -476,85 +479,173 @@ func (s *Service) ProcessCampaigns(ctx context.Context, max int) (int, error) {
 		n++
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE campaigns c SET status = 'done', finished_at = now() WHERE status = 'sending'
-		AND NOT EXISTS (SELECT 1 FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'pending')`)
+		AND NOT EXISTS (SELECT 1 FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status IN ('pending', 'sending'))`)
 	return n, err
 }
 
-// sendOne claims one pending recipient, issues their voucher, sends and records the outcome. A voucher is only
-// kept when the message went out. If the server stops after sending but before the commit, that one customer
-// may get the offer twice.
+// campaignStale is how long a recipient may stay 'sending' before the sender that claimed them is taken for dead
+// (a send takes 20 seconds at most).
+const campaignStale = 5 * time.Minute
+
+// claimed is a recipient marked 'sending': what sendOne needs to send their message and settle it.
+type claimed struct {
+	c          Campaign
+	businessID string
+	customer   Customer
+	business   string // its name, for the message
+	currency   string
+	createdBy  string
+	code       string // their voucher, already issued
+}
+
+// sendOne sends one pending recipient's offer, at most once: the recipient is marked 'sending' and their voucher
+// issued in one transaction, the message goes out, and a second transaction records how it went (a voucher whose
+// message didn't go out is cancelled). A server that stops in between leaves the row 'sending' for
+// recoverCampaigns, which never sends again.
 func (s *Service) sendOne(ctx context.Context) (bool, error) {
-	found := false
+	var cl *claimed
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var c Campaign
-		var businessID, customerID string
+		var x claimed
+		var customerID string
 		err := tx.QueryRow(ctx, `SELECT c.id, c.business_id, c.name, c.body, c.provider_template, c.language, c.voucher_amount,
 			c.voucher_days, c.created_by, r.customer_id FROM campaign_recipients r JOIN campaigns c ON c.id = r.campaign_id
 			WHERE r.status = 'pending' AND c.status = 'sending' ORDER BY c.created_at, r.customer_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED`).
-			Scan(&c.ID, &businessID, &c.Name, &c.Body, &c.ProviderTemplate, &c.Language, &c.VoucherAmount, &c.VoucherDays, &c.CreatedBy,
-				&customerID)
+			Scan(&x.c.ID, &x.businessID, &x.c.Name, &x.c.Body, &x.c.ProviderTemplate, &x.c.Language, &x.c.VoucherAmount, &x.c.VoucherDays,
+				&x.c.CreatedBy, &customerID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		found = true
-		cu, err := s.customer(ctx, tx, businessID, customerID)
+		if x.customer, err = s.customer(ctx, tx, x.businessID, customerID); err != nil {
+			return err
+		}
+		g, err := s.growth(ctx, tx, x.businessID)
 		if err != nil {
 			return err
 		}
-		g, err := s.growth(ctx, tx, businessID)
-		if err != nil {
+		if x.business, x.currency, err = s.businessName(ctx, tx, x.businessID); err != nil {
 			return err
 		}
-		name, currency, err := s.businessName(ctx, tx, businessID)
-		if err != nil {
-			return err
-		}
-		createdBy := ""
-		if c.CreatedBy != nil {
-			createdBy = *c.CreatedBy
+		if x.c.CreatedBy != nil {
+			x.createdBy = *x.c.CreatedBy
 		}
 		// Still reachable? (They may have opted out or been archived since the campaign was made.)
+		cu := x.customer
 		reachable := cu.MarketingOptIn && !cu.Archived && cu.Phone != "" && g.Messaging.Enabled && s.integ.Messaging[g.Messaging.Channel] != nil
-		code := ""
-		if reachable && c.VoucherAmount > 0 {
-			if _, err := tx.Exec(ctx, `SAVEPOINT campaign_voucher`); err != nil {
-				return err
-			}
-			v, err := s.issue(ctx, tx, businessID, issueRow{kind: "gift", customerID: customerID, amount: c.VoucherAmount,
-				validDays: c.VoucherDays, note: truncateText("Offer: "+c.Name, 200), use: VoucherUse{UserID: createdBy, RefModule: "core", RefID: c.ID}})
+		if reachable && x.c.VoucherAmount > 0 {
+			v, err := s.issue(ctx, tx, x.businessID, issueRow{kind: "gift", customerID: customerID, amount: x.c.VoucherAmount,
+				validDays: x.c.VoucherDays, note: truncateText("Offer: "+x.c.Name, 200),
+				use: VoucherUse{UserID: x.createdBy, RefModule: "core", RefID: x.c.ID}})
 			if err != nil {
 				return err
 			}
-			code = v.Code
+			x.code = v.Code
 		}
-		status, msgID := "skipped", (*int64)(nil)
-		if cu.Archived {
-			// no message, no log: the customer is gone
-		} else {
-			rec, err := s.send(ctx, outgoing{businessID: businessID, customerID: customerID, userID: createdBy, key: "offer", refModule: "core",
-				refID: c.ID, marketing: true, body: &MessageTemplate{Body: c.Body, ProviderTemplate: c.ProviderTemplate, Language: c.Language},
-				vars: offerVars(segmentCustomer{ID: cu.ID, Name: cu.Name, Points: cu.Points}, name, code, c.VoucherAmount, currency)})
-			if err != nil {
-				return err
-			}
-			status, msgID = rec.Status, &rec.ID
-		}
-		if code != "" && status != "sent" {
-			if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT campaign_voucher`); err != nil {
-				return err
-			}
-			code = ""
-		}
-		if _, err := tx.Exec(ctx, `UPDATE campaign_recipients SET status = $3, voucher_code = $4, message_id = $5, updated_at = now()
-			WHERE campaign_id = $1 AND customer_id = $2`, c.ID, customerID, status, code, msgID); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE campaigns SET sent = sent + ($2 = 'sent')::int, failed = failed + ($2 = 'failed')::int,
-			skipped = skipped + ($2 = 'skipped')::int WHERE id = $1`, c.ID, status)
+		cl = &x
+		_, err = tx.Exec(ctx, `UPDATE campaign_recipients SET status = 'sending', voucher_code = $3, updated_at = now()
+			WHERE campaign_id = $1 AND customer_id = $2`, x.c.ID, customerID, x.code)
 		return err
 	})
-	return found, err
+	if err != nil || cl == nil {
+		return false, err
+	}
+	status, msgID := "skipped", (*int64)(nil)
+	if !cl.customer.Archived { // archived: no message, no log, the customer is gone
+		cu := cl.customer
+		rec, err := s.send(ctx, outgoing{businessID: cl.businessID, customerID: cu.ID, userID: cl.createdBy, key: "offer", refModule: "core",
+			refID: cl.c.ID, marketing: true, body: &MessageTemplate{Body: cl.c.Body, ProviderTemplate: cl.c.ProviderTemplate, Language: cl.c.Language},
+			vars: offerVars(segmentCustomer{ID: cu.ID, Name: cu.Name, Points: cu.Points}, cl.business, cl.code, cl.c.VoucherAmount, cl.currency)})
+		if err != nil {
+			return true, err // the row stays 'sending': recoverCampaigns settles it
+		}
+		status, msgID = rec.Status, &rec.ID
+	}
+	return true, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.settleRecipient(ctx, tx, cl.businessID, cl.c.ID, cl.customer.ID, cl.createdBy, status, msgID)
+	})
+}
+
+// settleRecipient records how a 'sending' recipient's message went and counts it on the campaign. Their voucher is
+// cancelled unless the message went out.
+func (s *Service) settleRecipient(ctx context.Context, tx pgx.Tx, businessID, campaignID, customerID, userID, status string, msgID *int64) error {
+	var code string
+	err := tx.QueryRow(ctx, `SELECT voucher_code FROM campaign_recipients WHERE campaign_id = $1 AND customer_id = $2 AND status = 'sending'
+		FOR UPDATE`, campaignID, customerID).Scan(&code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // settled by another instance
+	}
+	if err != nil {
+		return err
+	}
+	if code != "" && status != "sent" {
+		v, err := s.lockVoucher(ctx, tx, businessID, code)
+		if err != nil {
+			return err
+		}
+		if v.Balance > 0 {
+			if v, err = s.voucherEntry(ctx, tx, v, "void", -v.Balance, VoucherUse{UserID: userID, RefModule: "core", RefID: campaignID}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE vouchers SET voided = true WHERE id = $1`, v.ID); err != nil {
+			return err
+		}
+		code = ""
+	}
+	if _, err := tx.Exec(ctx, `UPDATE campaign_recipients SET status = $3, voucher_code = $4, message_id = $5, updated_at = now()
+		WHERE campaign_id = $1 AND customer_id = $2`, campaignID, customerID, status, code, msgID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE campaigns SET sent = sent + ($2 = 'sent')::int, failed = failed + ($2 = 'failed')::int,
+		skipped = skipped + ($2 = 'skipped')::int WHERE id = $1`, campaignID, status)
+	return err
+}
+
+// recoverCampaigns settles recipients left 'sending' by a server that stopped mid-send. When the message log has
+// their message, that says how it went. When it doesn't, the message may or may not have gone out: they are marked
+// failed and keep their voucher (the offer they may be holding stays good), and nothing is sent again.
+func (s *Service) recoverCampaigns(ctx context.Context) error {
+	for {
+		found := false
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			var campaignID, businessID, customerID string
+			var createdBy *string
+			err := tx.QueryRow(ctx, `SELECT c.id, c.business_id, c.created_by, r.customer_id FROM campaign_recipients r
+				JOIN campaigns c ON c.id = r.campaign_id WHERE r.status = 'sending' AND r.updated_at < now() - make_interval(secs => $1)
+				LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, campaignStale.Seconds()).Scan(&campaignID, &businessID, &createdBy, &customerID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			found = true
+			userID := ""
+			if createdBy != nil {
+				userID = *createdBy
+			}
+			var msgID int64
+			var status string
+			err = tx.QueryRow(ctx, `SELECT id, status FROM message_log WHERE business_id = $1 AND customer_id = $2 AND template = 'offer'
+				AND ref_module = 'core' AND ref_id = $3 ORDER BY id DESC LIMIT 1`, businessID, customerID, campaignID).Scan(&msgID, &status)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				slog.Warn("campaign send interrupted: not sent again", "campaign", campaignID, "customer", customerID)
+				if _, err := tx.Exec(ctx, `UPDATE campaign_recipients SET status = 'failed', updated_at = now()
+					WHERE campaign_id = $1 AND customer_id = $2`, campaignID, customerID); err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `UPDATE campaigns SET failed = failed + 1 WHERE id = $1`, campaignID)
+				return err
+			case err != nil:
+				return err
+			}
+			return s.settleRecipient(ctx, tx, businessID, campaignID, customerID, userID, status, &msgID)
+		})
+		if err != nil || !found {
+			return err
+		}
+	}
 }

@@ -195,4 +195,59 @@ func TestCampaigns(t *testing.T) {
 		t.Fatalf("list = %+v", list)
 	}
 	g.must(404, owner, "GET", B+"/campaigns/"+uuid.NewString(), nil, nil)
+
+	// A server that stopped mid-send leaves the recipient 'sending'. Nothing is sent again: with no message in the
+	// log they are marked failed; with one, the log says how it went.
+	ctx := context.Background()
+	interrupted := func(name string, logged bool) campaignResp {
+		t.Helper()
+		var c campaignResp
+		g.must(201, owner, "POST", B+"/campaigns", map[string]any{"clientId": uuid.NewString(), "name": name, "body": "Hello {{name}}",
+			"segment": map[string]any{}}, &c)
+		if c.Recipients != 1 {
+			t.Fatalf("%s recipients = %+v", name, c)
+		}
+		if _, err := g.pool.Exec(ctx, `UPDATE campaign_recipients SET status = 'sending', updated_at = now() - interval '10 minutes'
+			WHERE campaign_id = $1`, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		if logged {
+			if _, err := g.pool.Exec(ctx, `INSERT INTO message_log (business_id, customer_id, channel, recipient, template, body, status,
+				ref_module, ref_id) VALUES ($1, $2, 'whatsapp', '919847000000', 'offer', 'Hello Asha', 'sent', 'core', $3)`,
+				bid, asha.ID, c.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var before, after int
+		_ = g.pool.QueryRow(ctx, `SELECT count(*) FROM message_log`).Scan(&before)
+		if n, err := g.biz.ProcessCampaigns(ctx, 10); err != nil || n != 0 {
+			t.Fatalf("%s: process = %d %v", name, n, err)
+		}
+		_ = g.pool.QueryRow(ctx, `SELECT count(*) FROM message_log`).Scan(&after)
+		if after != before {
+			t.Fatalf("%s: sent again", name)
+		}
+		g.must(200, owner, "GET", B+"/campaigns/"+c.ID, nil, &c)
+		return c
+	}
+	if c := interrupted("Lost", false); c.Status != "done" || c.Failed != 1 || c.Sent != 0 || c.List[0].Status != "failed" {
+		t.Fatalf("interrupted, not logged = %+v", c)
+	}
+	if c := interrupted("Logged", true); c.Status != "done" || c.Sent != 1 || c.Failed != 0 || c.List[0].Status != "sent" {
+		t.Fatalf("interrupted, logged = %+v", c)
+	}
+	// A recipient another server is sending right now is left alone, and the campaign isn't finished under it.
+	var busy campaignResp
+	g.must(201, owner, "POST", B+"/campaigns", map[string]any{"clientId": uuid.NewString(), "name": "Busy", "body": "Hello {{name}}",
+		"segment": map[string]any{}}, &busy)
+	if _, err := g.pool.Exec(ctx, `UPDATE campaign_recipients SET status = 'sending', updated_at = now() WHERE campaign_id = $1`, busy.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := g.biz.ProcessCampaigns(ctx, 10); err != nil || n != 0 {
+		t.Fatalf("busy: process = %d %v", n, err)
+	}
+	g.must(200, owner, "GET", B+"/campaigns/"+busy.ID, nil, &busy)
+	if busy.Status != "sending" || busy.List[0].Status != "sending" {
+		t.Fatalf("busy = %+v", busy)
+	}
 }
