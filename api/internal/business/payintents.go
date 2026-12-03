@@ -33,17 +33,18 @@ type PaymentIntent struct {
 	RefNo       string    `json:"refNo"`
 	Link        string    `json:"link"` // upi://pay… to show as a QR code
 	ProviderRef string    `json:"providerRef"`
+	Terminal    string    `json:"terminal"` // card: our ID of the terminal (settings)
 	Error       string    `json:"error"`
 	UsedBy      string    `json:"usedBy"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
-const intentCols = `id, store_id, method, provider, amount, currency, status, ref_module, ref_id, ref_no, link, provider_ref, error, used_by, created_at`
+const intentCols = `id, store_id, method, provider, amount, currency, status, ref_module, ref_id, ref_no, link, provider_ref, terminal, error, used_by, created_at`
 
 func scanIntent(row pgx.Row) (PaymentIntent, error) {
 	var p PaymentIntent
 	err := row.Scan(&p.ID, &p.StoreID, &p.Method, &p.Provider, &p.Amount, &p.Currency, &p.Status, &p.RefModule, &p.RefID, &p.RefNo,
-		&p.Link, &p.ProviderRef, &p.Error, &p.UsedBy, &p.CreatedAt)
+		&p.Link, &p.ProviderRef, &p.Terminal, &p.Error, &p.UsedBy, &p.CreatedAt)
 	return p, err
 }
 
@@ -51,8 +52,9 @@ type StartPaymentInput struct {
 	Method    string `json:"method"` // upi | card
 	Amount    int64  `json:"amount"`
 	RefModule string `json:"refModule"`
-	RefID     string `json:"refId"` // the sale/order being paid
-	RefNo     string `json:"refNo"` // its number, shown to the payer
+	RefID     string `json:"refId"`    // the sale/order being paid
+	RefNo     string `json:"refNo"`    // its number, shown to the payer
+	Terminal  string `json:"terminal"` // card: the counter's terminal (settings ID); may be left out when the store has one
 }
 
 // StartPayment creates a UPI QR or pushes a charge to the store's card terminal.
@@ -93,12 +95,16 @@ func (s *Service) StartPayment(ctx context.Context, userID, storeID string, in S
 		pi.Provider = "upi_qr"
 		pi.Link = payments.UPILink(g.Payments.UPIVPA, payee, in.Amount, seller.Currency, note, strings.ReplaceAll(id, "-", ""))
 	case "card":
-		t := s.integ.Terminals[g.Payments.Terminal]
-		if t == nil {
-			return PaymentIntent{}, apperr.Invalidf("terminal", "set up a card terminal in settings first")
+		ct, err := pickTerminal(g.Payments.Terminals, storeID, in.Terminal)
+		if err != nil {
+			return PaymentIntent{}, err
 		}
-		pi.Provider = g.Payments.Terminal
-		ref, err := t.Start(ctx, payments.Charge{ID: id, Amount: in.Amount, Currency: seller.Currency, TerminalID: g.Payments.TerminalID, Ref: in.RefNo})
+		t, acct, err := s.terminalAccount(ctx, seller.ID, ct)
+		if err != nil {
+			return PaymentIntent{}, err
+		}
+		pi.Provider, pi.Terminal = ct.Provider, ct.ID
+		ref, err := t.Start(ctx, acct, payments.Charge{ID: id, Amount: in.Amount, Currency: seller.Currency, Ref: in.RefNo})
 		if err != nil {
 			return PaymentIntent{}, &apperr.Conflict{Field: "terminal", Message: "the terminal didn't take the charge: " + err.Error()}
 		}
@@ -109,7 +115,78 @@ func (s *Service) StartPayment(ctx context.Context, userID, storeID string, in S
 	return scanIntent(s.pool.QueryRow(ctx, `INSERT INTO payment_intents (id, business_id, store_id, method, provider, amount, currency, status,
 		ref_module, ref_id, ref_no, link, provider_ref, terminal, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $11, $12, $13, $14)
 		RETURNING `+intentCols, id, seller.ID, storeID, pi.Method, pi.Provider, pi.Amount, pi.Currency, in.RefModule, in.RefID, in.RefNo,
-		pi.Link, pi.ProviderRef, g.Payments.TerminalID, userID))
+		pi.Link, pi.ProviderRef, pi.Terminal, userID))
+}
+
+// pickTerminal finds the card terminal for a counter: the one asked for, else the store's only one.
+func pickTerminal(list []CardTerminal, storeID, id string) (CardTerminal, error) {
+	var here []CardTerminal
+	for _, ct := range list {
+		if ct.StoreID == "" || ct.StoreID == storeID {
+			if id != "" && ct.ID == id {
+				return ct, nil
+			}
+			here = append(here, ct)
+		}
+	}
+	switch {
+	case id != "":
+		return CardTerminal{}, apperr.Invalidf("terminal", "this card terminal isn't set up for this store")
+	case len(here) == 0:
+		return CardTerminal{}, apperr.Invalidf("terminal", "set up a card terminal in settings first")
+	case len(here) > 1:
+		return CardTerminal{}, apperr.Invalidf("terminal", "choose this counter's card terminal")
+	}
+	return here[0], nil
+}
+
+// terminalAccount returns the provider of a terminal and the business's credentials plus the device's fields.
+func (s *Service) terminalAccount(ctx context.Context, businessID string, ct CardTerminal) (payments.Terminal, payments.Account, error) {
+	t := s.integ.Terminals[ct.Provider]
+	if t == nil {
+		return nil, payments.Account{}, apperr.Invalidf("terminal", ct.Provider+" is not offered by this server")
+	}
+	acct := payments.Account{Creds: map[string]string{}, Device: ct.Device}
+	if !hasAccountFields(t) {
+		return t, acct, nil
+	}
+	var sealed []byte
+	err := s.pool.QueryRow(ctx, `SELECT decode(payments->'sealed'->>$2, 'base64') FROM business_settings WHERE business_id = $1`,
+		businessID, ct.Provider).Scan(&sealed)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, acct, err
+	}
+	if len(sealed) == 0 || s.integ.Sealer == nil {
+		return nil, acct, apperr.Invalidf("credentials."+ct.Provider, "enter the business's "+ct.Provider+" account in settings first")
+	}
+	if acct.Creds, err = s.integ.Sealer.Open(sealed); err != nil {
+		return nil, acct, &apperr.Conflict{Field: "credentials." + ct.Provider, Message: err.Error()}
+	}
+	return t, acct, nil
+}
+
+// intentTerminal finds the provider and account an existing card intent was started on (nil when the terminal was
+// removed from settings since).
+func (s *Service) intentTerminal(ctx context.Context, p PaymentIntent) (payments.Terminal, payments.Account, payments.Charge) {
+	c := payments.Charge{ID: p.ID, Amount: p.Amount, Currency: p.Currency, Ref: p.RefNo}
+	bid, err := s.StoreBusiness(ctx, p.StoreID)
+	if err != nil {
+		return nil, payments.Account{}, c
+	}
+	g, err := s.growth(ctx, s.pool, bid)
+	if err != nil {
+		return nil, payments.Account{}, c
+	}
+	for _, ct := range g.Payments.Terminals {
+		if ct.ID == p.Terminal && ct.Provider == p.Provider {
+			t, acct, err := s.terminalAccount(ctx, bid, ct)
+			if err != nil {
+				return nil, acct, c
+			}
+			return t, acct, c
+		}
+	}
+	return nil, payments.Account{}, c
 }
 
 func (s *Service) intent(ctx context.Context, userID, storeID, id string) (PaymentIntent, error) {
@@ -141,11 +218,11 @@ func (s *Service) PaymentStatus(ctx context.Context, userID, storeID, id string)
 	if err != nil || p.Status != payments.Pending || p.Method != "card" {
 		return p, err
 	}
-	t := s.integ.Terminals[p.Provider]
+	t, acct, c := s.intentTerminal(ctx, p)
 	if t == nil {
-		return p, nil
+		return p, nil // the cashier can cancel it
 	}
-	st, msg, err := t.Status(ctx, p.ProviderRef)
+	st, msg, err := t.Status(ctx, acct, c, p.ProviderRef)
 	if err != nil || st == payments.Pending {
 		return p, nil // try again later
 	}
@@ -192,8 +269,16 @@ func (s *Service) CancelPayment(ctx context.Context, userID, storeID, id string)
 	if err != nil {
 		return p, err
 	}
-	if t := s.integ.Terminals[p.Provider]; t != nil && p.Status == payments.Pending {
-		_ = t.Cancel(ctx, p.ProviderRef)
+	if p.Method == "card" && p.Status == payments.Pending {
+		if t, acct, c := s.intentTerminal(ctx, p); t != nil && t.Cancel(ctx, acct, c, p.ProviderRef) != nil {
+			// The device may be offline (cancel here anyway) or already done: then a charged card wins.
+			if st, _, err := t.Status(ctx, acct, c, p.ProviderRef); err == nil && st == payments.Succeeded {
+				if _, err := s.setIntent(ctx, id, payments.Pending, payments.Succeeded, ""); err != nil {
+					return p, err
+				}
+				return p, &apperr.Conflict{Field: "status", Message: "the card was already charged: finish the payment instead"}
+			}
+		}
 	}
 	return s.setIntent(ctx, id, payments.Pending, payments.Cancelled, "")
 }

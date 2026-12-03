@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import net from "node:net";
 import type { RawPrinter } from "./bridge";
+import { printWindows } from "./winprint";
 
 const hostRe = /^[a-zA-Z0-9.-]{1,253}$|^\[?[0-9a-fA-F:]{2,39}\]?$/;
 
@@ -29,14 +30,11 @@ function toNetwork(host: string, port: number, data: Buffer): Promise<void> {
 }
 
 /**
- * Sends bytes to a system printer without a driver's rendering: CUPS raw queues on Linux and macOS (lp -o raw).
- * Windows has no such command; its spooler's raw API needs a native module, so there the app prints HTML or to
- * the printer's network port instead.
+ * Sends bytes to a system printer without a driver's rendering: CUPS raw queues on Linux and macOS (lp -o raw), the
+ * spooler's RAW data type on Windows (winprint.ts, only to printers in the installed list).
  */
-function toSystem(name: string, data: Buffer): Promise<void> {
-  if (process.platform === "win32") {
-    return Promise.reject(new Error("Raw printing to Windows printers isn't supported: use the printer's network address or HTML printing"));
-  }
+function toSystem(name: string, data: Buffer, installed: () => Promise<string[]>): Promise<void> {
+  if (process.platform === "win32") return printWindows(name, data, installed);
   return new Promise((resolve, reject) => {
     const child = execFile("lp", ["-d", name, "-o", "raw"], { timeout: 15000 }, (err, _out, stderr) =>
       err ? reject(new Error(stderr?.toString().trim() || err.message)) : resolve(),
@@ -45,11 +43,16 @@ function toSystem(name: string, data: Buffer): Promise<void> {
   });
 }
 
-export async function printRaw(target: RawPrinter, bytes: number[]): Promise<{ ok: boolean; error?: string }> {
+/** installed lists the system printers' names (checked before Windows printing). */
+export async function printRaw(
+  target: RawPrinter,
+  bytes: number[],
+  installed: () => Promise<string[]>,
+): Promise<{ ok: boolean; error?: string }> {
   try {
     const data = Buffer.from(bytes);
     if (target.kind === "network") await toNetwork(target.host, target.port, data);
-    else await toSystem(target.name, data);
+    else await toSystem(target.name, data, installed);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };

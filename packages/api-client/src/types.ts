@@ -438,13 +438,37 @@ export interface AccountingSettings {
   ledgers: Record<string, string>;
 }
 
+/** A card machine: one provider's device, at one store ("" = any) and picked per counter at the till. */
+export interface CardTerminal {
+  /** Ours; empty on a new one (the server makes one). */
+  id: string;
+  name: string;
+  provider: string;
+  storeId: string;
+  /** The provider's device fields (Pine Labs storeId and clientId, Razorpay POS deviceId). */
+  device: Record<string, string>;
+}
+
+/** What a terminal provider asks for: account fields once per business (sealed), device fields per terminal. */
+export interface TerminalField {
+  name: string;
+  label: string;
+  secret: boolean;
+  device: boolean;
+}
+
 export interface PaymentSettings {
   /** UPI ID for dynamic QR codes, e.g. kochimart@okaxis. */
   upiVpa: string;
   upiPayee: string;
-  /** Card terminal provider ("" = none). */
-  terminal: string;
-  terminalId: string;
+  terminals: CardTerminal[];
+  /**
+   * Write only: the business's account at a provider, field → value. A blank field keeps the saved value; null
+   * removes the account. Never sent back.
+   */
+  credentials?: Record<string, Record<string, string> | null>;
+  /** Read only: providers with a saved account. */
+  connected: string[];
 }
 
 export interface GrowthSettings {
@@ -458,6 +482,7 @@ export interface GrowthSettings {
     channels: string[];
     einvoiceProviders: string[];
     terminals: string[];
+    terminalFields: Record<string, TerminalField[]>;
     ledgerRoles: string[];
     /** "in_irn" (India), "sa_zatca" (Saudi Arabia) or "" when the country has no built-in scheme. */
     einvoiceKind: string;
@@ -667,6 +692,8 @@ export interface PaymentIntent {
   /** upi://pay… — show it as a QR code (qrSvg / qrMatrix). */
   link: string;
   providerRef: string;
+  /** Card: the terminal's ID in the payments settings. */
+  terminal: string;
   error: string;
   usedBy: string;
   createdAt: string;

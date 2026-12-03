@@ -73,7 +73,7 @@ func moduleSettings(cfg config.Config) (modules.Settings, error) {
 }
 
 // integrations turns config into the growth features' providers (messages, e-invoices, card terminals).
-func integrations(cfg config.Integrations) business.Integrations {
+func integrations(cfg config.Integrations) (business.Integrations, error) {
 	in := business.Integrations{Messaging: map[string]messaging.Provider{}, EInvoice: map[string]einvoice.Provider{},
 		Terminals: map[string]payments.Terminal{}}
 	if cfg.Sandbox {
@@ -88,7 +88,18 @@ func integrations(cfg config.Integrations) business.Integrations {
 	if cfg.GSPURL != "" {
 		in.EInvoice["gsp"] = einvoice.GSP{BaseURL: cfg.GSPURL, ClientID: cfg.GSPClientID, ClientSecret: cfg.GSPClientSecret, AuthToken: cfg.GSPAuthToken}
 	}
-	return in
+	if cfg.PineLabsURL != "" {
+		in.Terminals["pinelabs"] = payments.PineLabs{BaseURL: cfg.PineLabsURL}
+	}
+	if cfg.EzetapURL != "" {
+		in.Terminals["razorpay_pos"] = payments.Ezetap{BaseURL: cfg.EzetapURL}
+	}
+	sealer, err := payments.NewSealer(cfg.PaymentsSecret)
+	if err != nil {
+		return in, err
+	}
+	in.Sealer = sealer
+	return in, nil
 }
 
 func run() error {
@@ -162,7 +173,11 @@ func run() error {
 	}
 
 	bizSvc := business.NewService(pool, fga, outbox, reg)
-	bizSvc.SetIntegrations(integrations(cfg.Integrations))
+	integ, err := integrations(cfg.Integrations)
+	if err != nil {
+		return err
+	}
+	bizSvc.SetIntegrations(integ)
 	modules.Wire(mods, pool, bizSvc)
 	router := httpapi.NewRouter(httpapi.Deps{
 		Auth:        auth.NewOry(h.AdminURL, cfg.KratosPublicURL, cfg.KratosAdminURL, h.RequiredScope),

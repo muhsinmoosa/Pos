@@ -74,10 +74,10 @@ gst.gov.in before building to them._
 | Bills and offers by WhatsApp/SMS | C — **core built:** WhatsApp Cloud API / SMS providers, templates, opt-in, message log; offers (campaigns) to customers who agreed to them (separate consent, opt-out), segments by last visit, spend, visits, birthday, points and dues, preview, a gift voucher per customer, sent in the background |
 | E-invoice (IRN) and e-way bill through a GST service provider | C (required above ₹5 cr turnover) — **core built:** GSP interface + sandbox, IRN/QR per document, e-way bill; Saudi ZATCA QR |
 | Tally export, then Zoho Books/QuickBooks/Xero | T (India) — **built:** Tally XML vouchers with ledger mapping, journal CSV |
-| Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T — **built (desktop):** network/CUPS raw printing, drawer kick, Web Serial scale, second-screen display |
+| Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T — **built (desktop):** raw printing over the network, CUPS and the Windows spooler (winspool RAW through PowerShell, no native module; not yet tried on a Windows till), drawer kick, Web Serial scale, second-screen display |
 | Owner dashboard on mobile with live sales and alerts | C — **built:** today/this week dashboard with alerts (low stock, expiry, transfers and indents, dues, cash differences, many refunds) from the core and each module (`module.Alerter`), also on the desktop home |
 | Central kitchen (indents, production, transfers), chain controls | D — **built (restaurant):** an outlet marked as a central kitchen gets indents from the others, approves quantities, makes prep items (production), dispatches (its stock goes down at cost) and the outlet receives with discrepancies (audited); chain controls not yet |
-| Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T — **core built:** UPI QR (cashier confirms), `Terminal` interface + sandbox (real providers not yet) |
+| Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T — **built:** UPI QR (cashier confirms); Pine Labs Plutus Cloud and Razorpay POS (Ezetap push-to-pay) behind `Terminal`, provider accounts sealed per business, terminals per store picked per counter. Request shapes partly unverified against the providers (see `payments/pinelabs.go`, `ezetap.go`); provider-confirmed UPI QR (Razorpay QR API) not yet |
 
 The core pieces are wired into the modules' payment flows through the helpers in [`modules.md`](modules.md#growth-helpers-what-a-module-calls-when-it-takes-money).
 

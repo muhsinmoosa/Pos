@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal, Text, View } from "react-native";
-import type { PaymentIntent } from "@pos/api-client";
+import type { CardTerminal, PaymentIntent } from "@pos/api-client";
+import { ApiError, cardTerminalsFor } from "@pos/api-client";
 import { api } from "./api";
 import { errorMessage } from "./errors";
 import { formatMoney } from "./format";
@@ -12,7 +13,10 @@ import { colors, space } from "./theme";
 /**
  * Takes a payment by dynamic UPI QR or card terminal for any module's pay sheet (same contract as the desktop's
  * components/TakePayment.tsx): onPaid gets the succeeded intent; send its id with the module payment (intentId).
+ * When the store has several card terminals the phone asks which one once and remembers it while the app runs.
  */
+const counterTerminal: Record<string, string> = {};
+
 export function TakePayment({
   visible,
   method,
@@ -35,19 +39,41 @@ export function TakePayment({
   const { store, currency } = useStore();
   const [p, setP] = useState<PaymentIntent | null>(null);
   const [err, setErr] = useState("");
+  const [choose, setChoose] = useState<CardTerminal[] | null>(null);
   const startedFor = useRef("");
+
+  const start = (terminal?: string) => {
+    setErr("");
+    api.startPayment(store.id, { method, amount, refModule, refId, refNo, terminal }).then(
+      (x) => {
+        if (x.terminal) counterTerminal[store.id] = x.terminal;
+        setP(x);
+      },
+      async (e) => {
+        if (method === "card" && e instanceof ApiError && e.body.field === "terminal") {
+          const list = await api.growthSettings(store.businessId).then((g) => cardTerminalsFor(g.payments, store.id), () => []);
+          if (list.length > 1) {
+            delete counterTerminal[store.id];
+            return setChoose(list);
+          }
+        }
+        setErr(errorMessage(e));
+      },
+    );
+  };
 
   useEffect(() => {
     if (!visible) {
       startedFor.current = "";
       setP(null);
       setErr("");
+      setChoose(null);
       return;
     }
     const key = `${method}:${amount}:${refId}`;
     if (startedFor.current === key) return;
     startedFor.current = key;
-    api.startPayment(store.id, { method, amount, refModule, refId, refNo }).then(setP, (e) => setErr(errorMessage(e)));
+    start(method === "card" ? counterTerminal[store.id] : undefined);
   }, [visible, method, amount, refModule, refId, refNo, store.id]);
 
   useEffect(() => {
@@ -74,6 +100,22 @@ export function TakePayment({
         {p?.method === "upi" ? <Muted>Scan with any UPI app. Tap “Payment received” once it shows in your UPI app.</Muted> : null}
         {p?.method === "card" ? (
           <Text style={s.body}>{p.status === "pending" ? "Waiting for the card on the terminal…" : p.status === "failed" ? `Declined: ${p.error}` : p.status}</Text>
+        ) : null}
+        {choose && !p ? (
+          <View style={{ gap: space.sm, alignSelf: "stretch" }}>
+            <Text style={s.body}>Which card terminal is at this counter?</Text>
+            {choose.map((t) => (
+              <Button
+                key={t.id}
+                title={t.name}
+                variant="secondary"
+                onPress={() => {
+                  setChoose(null);
+                  start(t.id);
+                }}
+              />
+            ))}
+          </View>
         ) : null}
         {err ? <Text style={{ color: colors.danger }}>{err}</Text> : null}
         <Row>

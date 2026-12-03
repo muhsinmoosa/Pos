@@ -1,5 +1,6 @@
-import type { PaymentIntent } from "@pos/api-client";
-import { useEffect, useRef, useState } from "react";
+import type { CardTerminal, PaymentIntent } from "@pos/api-client";
+import { ApiError, cardTerminalsFor } from "@pos/api-client";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../lib/api";
 import { money } from "../lib/format";
 import { showOnCustomerDisplay } from "../lib/hardware/display";
@@ -14,7 +15,8 @@ import { QrCode } from "./QrCode";
  *     onPaid={(intent) => addPayment({ method: "upi", amount: intent.amount, intentId: intent.id })} onClose={…} />
  *
  * UPI: shows the QR (also on the customer display); the cashier confirms when the money shows in the UPI app.
- * Card: pushes the amount to the terminal and polls until it is approved or declined.
+ * Card: pushes the amount to this counter's terminal and polls until it is approved or declined. When the store has
+ * several terminals the cashier picks one once; this computer remembers it (counterTerminal).
  */
 export function TakePayment({
   method,
@@ -37,19 +39,39 @@ export function TakePayment({
   const sid = store!.id;
   const [p, setP] = useState<PaymentIntent | null>(null);
   const [err, setErr] = useState("");
+  const [choose, setChoose] = useState<CardTerminal[] | null>(null);
   const started = useRef(false);
+
+  const start = useCallback(
+    (terminal?: string) => {
+      setErr("");
+      api.startPayment(sid, { method, amount, refModule, refId, refNo, terminal }).then(
+        (x) => {
+          setP(x);
+          if (x.terminal) counterTerminal.set(sid, x.terminal);
+          if (x.link) showOnCustomerDisplay({ storeName: store!.name, currency, lines: [], total: amount, message: "Scan to pay", qr: x.link });
+        },
+        async (e) => {
+          // No terminal remembered here (or it was removed): let the cashier pick this counter's.
+          if (method === "card" && e instanceof ApiError && e.body.field === "terminal") {
+            const list = await api.growthSettings(store!.businessId).then((g) => cardTerminalsFor(g.payments, sid), () => []);
+            if (list.length > 1) {
+              counterTerminal.set(sid, "");
+              return setChoose(list);
+            }
+          }
+          setErr(errorMessage(e));
+        },
+      );
+    },
+    [sid, method, amount, refModule, refId, refNo, store, currency],
+  );
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    api.startPayment(sid, { method, amount, refModule, refId, refNo }).then(
-      (x) => {
-        setP(x);
-        if (x.link) showOnCustomerDisplay({ storeName: store!.name, currency, lines: [], total: amount, message: "Scan to pay", qr: x.link });
-      },
-      (e) => setErr(errorMessage(e)),
-    );
-  }, [sid, method, amount, refModule, refId, refNo, store, currency]);
+    start(method === "card" ? counterTerminal.get(sid) || undefined : undefined);
+  }, [start, method, sid]);
 
   // Card: poll the terminal.
   useEffect(() => {
@@ -88,9 +110,46 @@ export function TakePayment({
         {p?.method === "upi" && p.link && <QrCode text={p.link} size={240} label="UPI payment QR" />}
         {p?.method === "upi" && <p className="muted small">Ask the customer to scan with any UPI app. Confirm once the payment shows in your UPI app.</p>}
         {p?.method === "card" && <p>{p.status === "pending" ? "Waiting for the card on the terminal…" : p.status === "failed" ? `Declined: ${p.error}` : p.status}</p>}
-        {!p && !err && <p className="muted">Starting…</p>}
+        {choose && !p && (
+          <div>
+            <p>Which card terminal is at this counter?</p>
+            <div className="row">
+            {choose.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setChoose(null);
+                  start(t.id);
+                }}
+              >
+                {t.name}
+              </button>
+            ))}
+            </div>
+          </div>
+        )}
+        {!p && !err && !choose && <p className="muted">Starting…</p>}
         {err && <div className="banner error">{err}</div>}
       </div>
     </Modal>
   );
 }
+
+/** The card terminal at this counter, per store, kept on this computer (Settings → Payments lists them). */
+export const counterTerminal = {
+  get(sid: string): string {
+    try {
+      return localStorage.getItem(`pos.cardTerminal.${sid}`) ?? "";
+    } catch {
+      return "";
+    }
+  },
+  set(sid: string, id: string) {
+    try {
+      if (id) localStorage.setItem(`pos.cardTerminal.${sid}`, id);
+      else localStorage.removeItem(`pos.cardTerminal.${sid}`);
+    } catch {
+      // storage off: the cashier picks again next time
+    }
+  },
+};

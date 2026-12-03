@@ -20,11 +20,11 @@ func TestSandbox(t *testing.T) {
 	var s Sandbox
 	ctx := context.Background()
 	for amount, want := range map[int64]string{10000: Succeeded, 10013: Failed, 10042: Pending} {
-		ref, err := s.Start(ctx, Charge{ID: "x", Amount: amount})
+		ref, err := s.Start(ctx, Account{}, Charge{ID: "x", Amount: amount})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st, _, _ := s.Status(ctx, ref); st != want {
+		if st, _, _ := s.Status(ctx, Account{}, Charge{}, ref); st != want {
 			t.Errorf("%d: %s", amount, st)
 		}
 	}

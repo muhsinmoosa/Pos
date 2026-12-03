@@ -48,6 +48,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck -w @pos/api-client
       - run: npm run typecheck -w @pos/desktop
+      - run: npm test -w @pos/desktop
       - run: npm run build -w @pos/desktop
       - run: npm run build:web -w @pos/desktop
 
