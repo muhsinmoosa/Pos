@@ -124,6 +124,8 @@ export interface InventoryItem {
   quantity: number;
   reorderLevel: number;
   priceOverride: number | null;
+  /** The store's price zone price, or null (no zone, or not priced there). */
+  zonePrice: number | null;
   updatedAt: string | null;
   nextExpiry: string | null;
 }
@@ -460,10 +462,12 @@ export interface Promotion {
   /** Set: only with this coupon code. */
   couponCode: string;
   active: boolean;
+  /** Only at this store (null: every store). Store-run promotions always have it. */
+  storeId: string | null;
   createdAt: string;
 }
 
-export type PromotionInput = Omit<Promotion, "id" | "createdAt">;
+export type PromotionInput = Omit<Promotion, "id" | "createdAt" | "storeId"> & { storeId?: string | null };
 
 export interface PriceList {
   id: string;
@@ -671,4 +675,37 @@ export interface ReorderSuggestion {
   cost: number;
   supplierId: string | null;
   supplierName: string | null;
+}
+
+// ---- Chain controls (head office) ----
+
+/** What store managers may change themselves. Head office (business owner/admin) is not bound by it. */
+export interface RetailChainPolicy {
+  /** Stores set their own (store) price. */
+  storePrices: boolean;
+  /** Stores run promotions for themselves (head office's apply everywhere regardless). */
+  storePromotions: boolean;
+}
+
+/** The chain rules as they apply to the caller at one store. */
+export interface RetailStoreChain extends RetailChainPolicy {
+  headOffice: boolean;
+  pricesLocked: boolean;
+  promotionsLocked: boolean;
+  zoneId: string | null;
+  zoneName: string;
+}
+
+/** A named price list for a group of stores: till price = customer price list, store price, zone price, product price. */
+export interface RetailPriceZone {
+  id: string;
+  name: string;
+  storeIds: string[];
+  prices: { productId: string; name: string; price: number }[];
+}
+
+export interface RetailPriceZoneInput {
+  name: string;
+  storeIds: string[];
+  prices: { productId: string; price: number }[];
 }

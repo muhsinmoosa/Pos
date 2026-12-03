@@ -20,6 +20,7 @@ import type {
   LedgerEntry,
   ReportRange,
   SalesReport,
+  OutletReport,
   Shift,
   ShiftReport,
   Supplier,
@@ -191,6 +192,9 @@ export class PosClient {
   // Reports across modules and locations
   salesReport = (bid: string, r?: ReportRange) =>
     this.request<SalesReport>("GET", `/businesses/${bid}/reports/sales${qs(r)}`);
+  /** Head office: every location side by side (business-wide reports permission; storeId is ignored). */
+  outletReport = (bid: string, r?: ReportRange) =>
+    this.request<OutletReport>("GET", `/businesses/${bid}/reports/outlets${qs(r)}`);
   taxReport = (bid: string, r?: ReportRange) => this.request<TaxReport>("GET", `/businesses/${bid}/reports/tax${qs(r)}`);
   /** GST portal JSON for one month (from = 1st, to = last day). */
   gstr1 = (bid: string, r: ReportRange) => this.request<unknown>("GET", `/businesses/${bid}/reports/gstr1${qs(r)}`);

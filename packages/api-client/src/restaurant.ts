@@ -2,6 +2,9 @@ import type { Query, Requester } from "./http";
 import { qs } from "./http";
 import type { Page, PaymentMethod } from "./types";
 import type {
+  RestaurantChainPolicy,
+  RestaurantPriceZone,
+  RestaurantPriceZoneInput,
   FloorTable,
   GoodsReceipt,
   Ingredient,
@@ -83,10 +86,23 @@ export class RestaurantClient {
     this.request<Ingredient>("PUT", this.b(bid, `/ingredients/${id}`), g);
   deleteIngredient = (bid: string, id: string) => this.request<void>("DELETE", this.b(bid, `/ingredients/${id}`));
 
+  // Chain controls (head office): what outlets may change, price zones
+  chainPolicy = (bid: string) => this.request<RestaurantChainPolicy>("GET", this.b(bid, "/chain"));
+  saveChainPolicy = (bid: string, p: RestaurantChainPolicy) => this.request<RestaurantChainPolicy>("PUT", this.b(bid, "/chain"), p);
+  priceZones = (bid: string) => this.request<RestaurantPriceZone[]>("GET", this.b(bid, "/price-zones"));
+  createPriceZone = (bid: string, z: RestaurantPriceZoneInput) =>
+    this.request<RestaurantPriceZone>("POST", this.b(bid, "/price-zones"), z);
+  updatePriceZone = (bid: string, id: string, z: RestaurantPriceZoneInput) =>
+    this.request<RestaurantPriceZone>("PUT", this.b(bid, `/price-zones/${id}`), z);
+  deletePriceZone = (bid: string, id: string) => this.request<void>("DELETE", this.b(bid, `/price-zones/${id}`));
+
   // Outlet menu
   /** Active dishes with this outlet's price and availability (item.outlet). */
   menu = (sid: string) => this.request<MenuItem[]>("GET", this.s(sid, "/menu"));
-  /** Switch a dish on/off at the outlet and set its price here (null = menu price; send the current one to keep it). Managers. */
+  /**
+   * Switch a dish on/off at the outlet and set its price here (null = zone/menu price; send the current one to keep it).
+   * Managers; when the chain rules lock prices or the switch (`outlet.priceLocked`, `switchLocked`), only head office.
+   */
   setOutletItem = (sid: string, itemId: string, o: { enabled: boolean; priceOverride: number | null }) =>
     this.request<MenuItem>("PUT", this.s(sid, `/menu/${itemId}`), o);
 

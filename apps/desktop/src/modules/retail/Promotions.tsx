@@ -50,6 +50,23 @@ export function PromotionsPage() {
   );
 }
 
+/**
+ * Store managers: the promotions that apply at this store, and the store's own ones when head office lets stores
+ * run promotions (chain rules).
+ */
+export function StorePromotionsPage() {
+  const { business, store } = useSession();
+  if (!business || !store) return <div className="empty">No store.</div>;
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h1>Promotions at {store.name}</h1>
+      </div>
+      <Promotions bid={business.id} sid={store.id} />
+    </div>
+  );
+}
+
 // ---------- Promotions ----------
 
 function describe(p: Promotion, currency: string): string {
@@ -81,21 +98,41 @@ const toInput = (p: Promotion): PromotionInput => {
   return rest;
 };
 
-function Promotions({ bid }: { bid: string }) {
-  const { currency } = useSession();
+/** Saving a promotion: head office's routes (any store or all), or a store's own (sid set). */
+const savePromotion = (bid: string, sid: string | undefined, id: string | null, p: PromotionInput) =>
+  sid
+    ? id
+      ? api.retail.updateStorePromotion(sid, id, p)
+      : api.retail.createStorePromotion(sid, p)
+    : id
+      ? api.retail.updatePromotion(bid, id, p)
+      : api.retail.createPromotion(bid, p);
+
+/** Head office's list of every promotion (sid unset), or a store's view (sid): every-store ones are read-only there. */
+function Promotions({ bid, sid }: { bid: string; sid?: string }) {
+  const { currency, stores } = useSession();
   const qc = useQueryClient();
   const [editing, setEditing] = useState<Promotion | "new" | null>(null);
-  const list = useQuery({ queryKey: ["promotions", bid], queryFn: () => api.retail.promotions(bid) });
+  const key = ["promotions", bid, sid ?? "all"];
+  const list = useQuery({ queryKey: key, queryFn: () => (sid ? api.retail.storePromotions(sid) : api.retail.promotions(bid)) });
+  const chain = useQuery({ queryKey: ["retailStoreChain", sid], queryFn: () => api.retail.storeChain(sid!), enabled: !!sid });
+  const locked = !!sid && (chain.data?.promotionsLocked ?? true);
+  const editable = (p: Promotion) => !sid || (!locked && p.storeId === sid);
   const toggle = useMutation({
-    mutationFn: (p: Promotion) => api.retail.updatePromotion(bid, p.id, { ...toInput(p), active: !p.active }),
+    mutationFn: (p: Promotion) => savePromotion(bid, sid, p.id, { ...toInput(p), active: !p.active }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["promotions", bid] }),
   });
+  const where = (p: Promotion) => (p.storeId ? stores.find((st) => st.id === p.storeId)?.name ?? "One store" : "Every store");
   return (
     <>
       <div className="section-head">
-        <span className="muted">The till applies active promotions by itself; coupon promotions only when the code is entered.</span>
+        <span className="muted">
+          {sid && locked
+            ? "Head office runs the promotions: this store can't add its own."
+            : "The till applies active promotions by itself; coupon promotions only when the code is entered."}
+        </span>
         <div className="spacer" />
-        <button className="primary" onClick={() => setEditing("new")}>
+        <button className="primary" disabled={locked} onClick={() => setEditing("new")}>
           + New promotion
         </button>
       </div>
@@ -105,6 +142,7 @@ function Promotions({ bid }: { bid: string }) {
           <tr>
             <th>Name</th>
             <th>Offer</th>
+            <th>Where</th>
             <th>Applies to</th>
             <th>When</th>
             <th>Coupon</th>
@@ -113,9 +151,10 @@ function Promotions({ bid }: { bid: string }) {
         </thead>
         <tbody>
           {list.data?.map((p) => (
-            <tr key={p.id} className="clickable" onClick={() => setEditing(p)}>
+            <tr key={p.id} className={editable(p) ? "clickable" : ""} onClick={() => editable(p) && setEditing(p)}>
               <td className="strong">{p.name}</td>
               <td>{describe(p, currency)}</td>
+              <td className="muted small">{where(p)}</td>
               <td className="muted">
                 {p.kind === "bundle"
                   ? "Bundle"
@@ -128,7 +167,11 @@ function Promotions({ bid }: { bid: string }) {
               <td className="muted small">{schedule(p)}</td>
               <td className="mono">{p.couponCode || "—"}</td>
               <td onClick={(e) => e.stopPropagation()}>
-                <button className={`badge clickable ${p.active ? "ok" : ""}`} disabled={toggle.isPending} onClick={() => toggle.mutate(p)}>
+                <button
+                  className={`badge clickable ${p.active ? "ok" : ""}`}
+                  disabled={toggle.isPending || !editable(p)}
+                  onClick={() => toggle.mutate(p)}
+                >
                   {p.active ? "Active" : "Off"}
                 </button>
               </td>
@@ -136,14 +179,14 @@ function Promotions({ bid }: { bid: string }) {
           ))}
           {list.data?.length === 0 && (
             <tr>
-              <td colSpan={6} className="empty">
+              <td colSpan={7} className="empty">
                 No promotions yet.
               </td>
             </tr>
           )}
         </tbody>
       </table>
-      {editing && <PromotionForm bid={bid} promo={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {editing && <PromotionForm bid={bid} sid={sid} promo={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -166,8 +209,9 @@ interface Slab {
   mode: "percent" | "amount";
 }
 
-function PromotionForm({ bid, promo, onClose }: { bid: string; promo: Promotion | null; onClose: () => void }) {
-  const { currency } = useSession();
+function PromotionForm({ bid, sid, promo, onClose }: { bid: string; sid?: string; promo: Promotion | null; onClose: () => void }) {
+  const { currency, stores } = useSession();
+  const [storeId, setStoreId] = useState(promo?.storeId ?? "");
   const qc = useQueryClient();
   const categories = useQuery({ queryKey: ["categories", bid], queryFn: () => api.retail.categories(bid) });
   const x: PromotionParams = promo?.params ?? {};
@@ -212,10 +256,13 @@ function PromotionForm({ bid, promo, onClose }: { bid: string; promo: Promotion 
     onClose();
   };
   const save = useMutation({
-    mutationFn: (p: PromotionInput) => (promo ? api.retail.updatePromotion(bid, promo.id, p) : api.retail.createPromotion(bid, p)),
+    mutationFn: (p: PromotionInput) => savePromotion(bid, sid, promo?.id ?? null, p),
     onSuccess: done,
   });
-  const del = useMutation({ mutationFn: () => api.retail.deletePromotion(bid, promo!.id), onSuccess: done });
+  const del = useMutation({
+    mutationFn: () => (sid ? api.retail.deleteStorePromotion(sid, promo!.id) : api.retail.deletePromotion(bid, promo!.id)),
+    onSuccess: done,
+  });
 
   const params = (): PromotionParams | string => {
     switch (f.kind) {
@@ -283,6 +330,7 @@ function PromotionForm({ bid, promo, onClose }: { bid: string; promo: Promotion 
       endTime: f.endTime || null,
       couponCode: f.couponCode.trim().toUpperCase(),
       active: f.active,
+      storeId: sid ?? (storeId || null),
     });
   };
 
@@ -329,6 +377,19 @@ function PromotionForm({ bid, promo, onClose }: { bid: string; promo: Promotion 
         </label>
       </div>
       <p className="muted small">{KINDS.find((k) => k.id === f.kind)?.help}</p>
+      {!sid && stores.length > 1 && (
+        <label className="field">
+          <span>Where</span>
+          <select value={storeId} onChange={(e) => setStoreId(e.target.value)}>
+            <option value="">Every store</option>
+            {stores.map((st) => (
+              <option key={st.id} value={st.id}>
+                Only {st.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       {f.kind === "buy_x_get_y" && (
         <div className="grid3">

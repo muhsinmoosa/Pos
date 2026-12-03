@@ -331,6 +331,37 @@ export interface SalesReport {
   topItems: ReportBucket[];
 }
 
+/** One location in the head-office comparison. */
+export interface OutletReportRow {
+  storeId: string;
+  name: string;
+  code: string;
+  invoices: number;
+  creditNotes: number;
+  gross: number;
+  returns: number;
+  net: number;
+  /** Net of credit notes. */
+  taxable: number;
+  tax: number;
+  discount: number;
+  cost: number;
+  /** taxable − cost (cost is 0 when unknown). */
+  margin: number;
+  averageBill: number;
+  /** Share of the business's net sales, basis points. */
+  shareBps: number;
+}
+
+export interface OutletReport {
+  currency: string;
+  from: string;
+  to: string;
+  /** Every location, busiest first (those with no sales too). */
+  outlets: OutletReportRow[];
+  total: OutletReportRow;
+}
+
 export interface TaxRow {
   key: string;
   unit?: string;

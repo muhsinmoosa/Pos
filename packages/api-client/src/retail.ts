@@ -2,6 +2,10 @@ import type { Query, Requester } from "./http";
 import { qs } from "./http";
 import type { Page } from "./types";
 import type {
+  RetailChainPolicy,
+  RetailPriceZone,
+  RetailPriceZoneInput,
+  RetailStoreChain,
   Batch,
   CatalogItem,
   Category,
@@ -65,6 +69,24 @@ export class RetailClient {
   updateProduct = (bid: string, pid: string, p: ProductInput) =>
     this.request<Product>("PUT", this.b(bid, `/products/${pid}`), p);
   deleteProduct = (bid: string, pid: string) => this.request<void>("DELETE", this.b(bid, `/products/${pid}`));
+
+  // Chain controls (head office): what stores may change, price zones
+  chainPolicy = (bid: string) => this.request<RetailChainPolicy>("GET", this.b(bid, "/chain"));
+  saveChainPolicy = (bid: string, p: RetailChainPolicy) => this.request<RetailChainPolicy>("PUT", this.b(bid, "/chain"), p);
+  /** The chain rules for the caller at a store (locks, price zone). Anyone working there. */
+  storeChain = (sid: string) => this.request<RetailStoreChain>("GET", this.s(sid, "/chain"));
+  priceZones = (bid: string) => this.request<RetailPriceZone[]>("GET", this.b(bid, "/price-zones"));
+  createPriceZone = (bid: string, z: RetailPriceZoneInput) => this.request<RetailPriceZone>("POST", this.b(bid, "/price-zones"), z);
+  updatePriceZone = (bid: string, id: string, z: RetailPriceZoneInput) =>
+    this.request<RetailPriceZone>("PUT", this.b(bid, `/price-zones/${id}`), z);
+  deletePriceZone = (bid: string, id: string) => this.request<void>("DELETE", this.b(bid, `/price-zones/${id}`));
+  /** Promotions that apply at a store (every-store ones and its own). Store managers. */
+  storePromotions = (sid: string) => this.request<Promotion[]>("GET", this.s(sid, "/promotions"));
+  /** The store's own promotions, when the chain rules allow (403 otherwise). */
+  createStorePromotion = (sid: string, p: PromotionInput) => this.request<Promotion>("POST", this.s(sid, "/promotions"), p);
+  updateStorePromotion = (sid: string, id: string, p: PromotionInput) =>
+    this.request<Promotion>("PUT", this.s(sid, `/promotions/${id}`), p);
+  deleteStorePromotion = (sid: string, id: string) => this.request<void>("DELETE", this.s(sid, `/promotions/${id}`));
 
   // Promotions and price lists
   promotions = (bid: string) => this.request<Promotion[]>("GET", this.b(bid, "/promotions"));

@@ -2,7 +2,7 @@ import type { AppModule } from "../types";
 import { InventoryPage } from "./Inventory";
 import { OutboxStatus, outboxSignOutWarning } from "./OutboxStatus";
 import { ProductsPage } from "./Products";
-import { PromotionsPage } from "./Promotions";
+import { PromotionsPage, StorePromotionsPage } from "./Promotions";
 import { PurchasingPage } from "./Purchasing";
 import { RegisterPage } from "./Register";
 import { ReportsPage } from "./Reports";
@@ -26,6 +26,7 @@ export const retailModule: AppModule = {
     { path: "reports", element: <ReportsPage />, nav: { label: "Reports", icon: "📊" } },
     { path: "products", element: <ProductsPage />, nav: { label: "Products", icon: "🏷️" }, adminOnly: true },
     { path: "promotions", element: <PromotionsPage />, nav: { label: "Promotions", icon: "🎁" }, adminOnly: true },
+    { path: "store-promotions", element: <StorePromotionsPage />, nav: { label: "Store promotions", icon: "🏷" } },
   ],
   settings: { path: "retail", label: "Retail", element: <RetailSettingsTab /> },
   onboarding: {

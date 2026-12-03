@@ -69,10 +69,15 @@ export interface RecipeLine {
 
 /** A dish at one outlet (in `menu()` answers). */
 export interface OutletStatus {
-  /** Price here (outlet override, else menu price). */
+  /** Price here (outlet override, else its price zone's, else the menu price). */
   price: number;
-  /** This outlet's own price, or null for the menu price. Send it back with setOutletItem to keep it. */
+  /** This outlet's own price, or null for the zone/menu price. Send it back with setOutletItem to keep it. */
   priceOverride: number | null;
+  /** The price of the outlet's price zone, or null (no zone, or the dish isn't priced in it). */
+  zonePrice: number | null;
+  /** Head office's chain rules keep this caller from changing the price / the on-off switch here. */
+  priceLocked: boolean;
+  switchLocked: boolean;
   /** Staff switch: off = "86'd" for now. */
   enabled: boolean;
   /** Portions the ingredients on hand allow; null = no recipe, stock not tracked. */
@@ -854,4 +859,29 @@ export interface QtyLineInput {
   quantity: number;
   /** Receiving: why a different quantity arrived. */
   note?: string;
+}
+
+// ---- Chain controls (head office) ----
+
+/** What outlet managers may change themselves. Head office (business owner/admin) is not bound by it. */
+export interface RestaurantChainPolicy {
+  /** Outlets set their own dish prices. */
+  outletPrices: boolean;
+  /** Outlets switch dishes on and off (stock-outs). */
+  outletSwitch: boolean;
+}
+
+/** A named price list for a group of outlets; used by the outlet menu (and online menus) before the outlet override. */
+export interface RestaurantPriceZone {
+  id: string;
+  name: string;
+  /** Outlets in this zone (an outlet is in at most one; saving moves them here). */
+  storeIds: string[];
+  prices: { itemId: string; name: string; price: number }[];
+}
+
+export interface RestaurantPriceZoneInput {
+  name: string;
+  storeIds: string[];
+  prices: { itemId: string; price: number }[];
 }

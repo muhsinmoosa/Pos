@@ -1,11 +1,12 @@
 import { decodeScaleLabel, type RetailSettings } from "@pos/api-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ChainControls } from "../../components/ChainControls";
 import { ErrorBanner } from "../../components/Notices";
 import { api } from "../../lib/api";
 import { money, qty } from "../../lib/format";
 import { useSession } from "../../lib/session";
-import { bpsToInput, parsePercent } from "./backoffice";
+import { bpsToInput, parsePercent, ProductSearch } from "./backoffice";
 
 /** Settings → Retail (owners/admins change it; everyone reads it, tills use the scale label format). */
 export function RetailSettingsTab() {
@@ -17,7 +18,33 @@ export function RetailSettingsTab() {
     <>
       <ErrorBanner error={q.error} />
       {q.data && <SettingsForm bid={bid} initial={q.data} readOnly={!business.role} />}
+      <RetailChainPanel bid={bid} />
     </>
+  );
+}
+
+/** Head office: whether stores set their own prices and run their own promotions; price zones. */
+function RetailChainPanel({ bid }: { bid: string }) {
+  return (
+    <ChainControls
+      scope="retail"
+      location="store"
+      rules={[
+        { key: "storePrices", label: "Stores set their own prices", help: "store managers change the store price of a product" },
+        { key: "storePromotions", label: "Stores run their own promotions", help: "for their store only; head office's apply everywhere" },
+      ]}
+      loadPolicy={() => api.retail.chainPolicy(bid)}
+      savePolicy={(p) => api.retail.saveChainPolicy(bid, p)}
+      zones={async () =>
+        (await api.retail.priceZones(bid)).map((z) => ({ ...z, prices: z.prices.map((p) => ({ id: p.productId, name: p.name, price: p.price })) }))
+      }
+      saveZone={(id, z) => {
+        const body = { ...z, prices: z.prices.map((p) => ({ productId: p.id, price: p.price })) };
+        return id ? api.retail.updatePriceZone(bid, id, body) : api.retail.createPriceZone(bid, body);
+      }}
+      deleteZone={(id) => api.retail.deletePriceZone(bid, id)}
+      itemPicker={(pick) => <ProductSearch bid={bid} placeholder="Add a product" onPick={(p) => pick(p.id, p.name, p.price)} />}
+    />
   );
 }
 
