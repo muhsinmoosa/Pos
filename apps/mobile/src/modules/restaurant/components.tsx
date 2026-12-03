@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { FloorTable, FoodType, GrowthSettings, MenuItem, PaymentMethod, RestaurantOrder, SplitInput } from "@pos/api-client";
-import { hasCardTerminal } from "@pos/api-client";
+import { hasCardTerminal, hasUpiQr } from "@pos/api-client";
 import { formatMoney, formatQty, parseMoney, toMoneyInput } from "../../format";
 import { Button, Chips, Field, H2, Muted, Row, s } from "../../ui";
 import { TakePayment } from "../../TakePayment";
@@ -426,7 +426,7 @@ export function PaySheet({
     ...(order.customerId && loyalty ? (["points"] as const) : []),
     "voucher",
   ];
-  const qr = method === "upi" && !!growth?.payments.upiVpa;
+  const qr = method === "upi" && hasUpiQr(growth?.payments);
   const terminal = method === "card" && hasCardTerminal(growth?.payments);
   useEffect(() => {
     if (visible) {

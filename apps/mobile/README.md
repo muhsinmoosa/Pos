@@ -131,7 +131,8 @@ src/
 The "Today" tab is the owner dashboard (managers and owners). Settings → Business opens the core screens under
 `app/core/`: customers (statement, dues, points), suppliers, shift (X/Z, cash in/out with a manager's PIN),
 reports, audit log, vouchers, tax and legal details and the approval PIN. The header shows whether you have a
-shift open. Modules take UPI QR / card terminal payments with `src/TakePayment.tsx`.
+shift open. Modules take UPI QR / card terminal payments with `src/TakePayment.tsx`
+(a UPI provider's QR code, chosen in the desktop's Settings → Payments, is shown as a picture and finishes by itself).
 
 ## Modules, tabs and roles
 

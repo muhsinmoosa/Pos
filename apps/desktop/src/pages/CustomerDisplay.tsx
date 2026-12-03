@@ -30,7 +30,12 @@ export function CustomerDisplayPage() {
             ))}
           </tbody>
         </table>
-        {s.qr && (
+        {s.qrImage && (
+          <div className="cdisplay-qr">
+            <img src={s.qrImage} alt="Scan to pay" style={{ maxWidth: 320, maxHeight: 320 }} />
+          </div>
+        )}
+        {s.qr && !s.qrImage && (
           <div className="cdisplay-qr">
             <QrCode text={s.qr} size={260} label="Scan to pay" />
           </div>

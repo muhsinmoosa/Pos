@@ -12,6 +12,8 @@ export interface DisplayState {
   message?: string;
   /** A QR code to scan (dynamic UPI). */
   qr?: string;
+  /** Or a ready-made QR picture (data: URI) from a UPI provider. */
+  qrImage?: string;
 }
 
 const CHANNEL = "pos-customer-display";

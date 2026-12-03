@@ -287,7 +287,7 @@ export class PosClient {
     this.request<PaymentIntent>("POST", `/stores/${sid}/payments`, p);
   /** Poll while pending (asks the card terminal). */
   payment = (sid: string, pid: string) => this.request<PaymentIntent>("GET", `/stores/${sid}/payments/${pid}`);
-  /** UPI: the cashier saw the money arrive (audited). */
+  /** UPI: the cashier saw the money arrive (audited). Refused (422) when a provider confirms the payment. */
   confirmPayment = (sid: string, pid: string) => this.request<PaymentIntent>("POST", `/stores/${sid}/payments/${pid}/confirm`);
   cancelPayment = (sid: string, pid: string) => this.request<PaymentIntent>("POST", `/stores/${sid}/payments/${pid}/cancel`);
 }
