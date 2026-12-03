@@ -15,3 +15,5 @@ extend type store
     define can_manage_inventory: manager or can_manage_catalog from business
     # Money goes back to the customer: not for cashiers.
     define can_refund: manager or owner from business or admin from business
+    # Promotions for this store only (when the chain rules let stores run their own).
+    define can_run_store_promotions: manager or can_manage_chain from business

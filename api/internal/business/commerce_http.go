@@ -268,6 +268,15 @@ func (h *Handlers) registerCommerce(r gin.IRoutes) {
 		rep, err := h.svc.Sales(c.Request.Context(), uid(c), rq)
 		apperr.Reply(c, http.StatusOK, rep, err)
 	})
+	r.GET("/businesses/:bid/reports/outlets", func(c *gin.Context) {
+		rq, err := h.reportQuery(c)
+		if err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		rep, err := h.svc.Outlets(c.Request.Context(), uid(c), rq)
+		apperr.Reply(c, http.StatusOK, rep, err)
+	})
 	r.GET("/businesses/:bid/reports/tax", func(c *gin.Context) {
 		rq, err := h.reportQuery(c)
 		if err != nil {

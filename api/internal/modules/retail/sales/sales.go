@@ -424,10 +424,12 @@ func (s *Service) price(ctx context.Context, tx pgx.Tx, storeID string, in *Inpu
 		}
 	}
 	products := map[string]productRow{}
-	rows, err := tx.Query(ctx, `SELECT p.id, p.name, p.sku, p.barcode, p.unit, COALESCE(pl.price, i.price_override, p.price), p.cost,
+	rows, err := tx.Query(ctx, `SELECT p.id, p.name, p.sku, p.barcode, p.unit, COALESCE(pl.price, i.price_override, zp.price, p.price), p.cost,
 		p.tax_rate_bps, p.tax_rate_id, p.tax_code, p.category_id, p.mrp, p.attributes, jsonb_array_length(p.variant_options) > 0
 		FROM retail_products p LEFT JOIN retail_inventory i ON i.store_id = $2 AND i.product_id = p.id
 		LEFT JOIN retail_price_list_items pl ON pl.price_list_id = $4 AND pl.product_id = p.id
+		LEFT JOIN retail_store_zones sz ON sz.store_id = $2
+		LEFT JOIN retail_zone_prices zp ON zp.zone_id = sz.zone_id AND zp.product_id = p.id
 		WHERE p.business_id = $1 AND p.id = ANY($3::uuid[])`, seller.ID, storeID, ids, priceList)
 	if err != nil {
 		return nil, err
@@ -548,7 +550,7 @@ func (s *Service) price(ctx context.Context, tx pgx.Tx, storeID string, in *Inpu
 	if err != nil {
 		return nil, err
 	}
-	promos, err := catalog.ActivePromotions(ctx, tx, seller.ID)
+	promos, err := catalog.ActivePromotions(ctx, tx, seller.ID, storeID)
 	if err != nil {
 		return nil, err
 	}

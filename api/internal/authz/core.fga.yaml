@@ -77,4 +77,4 @@ tests:
         assertions: { can_purchase: false }
       - user: user:adam
         object: business:acme
-        assertions: { can_manage_suppliers: true }
+        assertions: { can_manage_suppliers: true, can_manage_chain: true }

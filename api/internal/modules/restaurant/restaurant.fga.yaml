@@ -20,10 +20,16 @@ tests:
     check:
       - user: user:sana
         object: business:spice
-        assertions: { can_manage_menu: true }
+        assertions: { can_manage_menu: true, can_manage_chain: true }
+      - user: user:arun
+        object: business:spice
+        assertions: { can_manage_chain: true }
       - user: user:mani
         object: business:spice
-        assertions: { can_manage_menu: false }
+        assertions: { can_manage_menu: false, can_manage_chain: false }
+      - user: user:help
+        object: business:spice
+        assertions: { can_manage_chain: false }
       - user: user:wasim
         object: store:mgroad
         assertions: { can_take_orders: true, can_settle: false, can_cook: false, can_void: false, can_run_outlet: false, can_view: true }

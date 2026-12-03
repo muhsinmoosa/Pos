@@ -33,16 +33,18 @@ type Promotion struct {
 	EndTime     *string      `json:"endTime"`
 	CouponCode  string       `json:"couponCode"`
 	Active      bool         `json:"active"`
-	CreatedAt   time.Time    `json:"createdAt"`
+	// StoreID limits the promotion to one store (null: every store). Store-run promotions always have it.
+	StoreID   *string   `json:"storeId"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 const promoCols = `id, name, kind, params, product_ids::text[], category_ids::text[], to_char(starts_on, 'YYYY-MM-DD'),
-	to_char(ends_on, 'YYYY-MM-DD'), days, to_char(start_time, 'HH24:MI'), to_char(end_time, 'HH24:MI'), coupon_code, active, created_at`
+	to_char(ends_on, 'YYYY-MM-DD'), days, to_char(start_time, 'HH24:MI'), to_char(end_time, 'HH24:MI'), coupon_code, active, store_id::text, created_at`
 
 func scanPromotion(row pgx.Row) (Promotion, error) {
 	var p Promotion
 	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Params, &p.ProductIDs, &p.CategoryIDs, &p.StartsOn, &p.EndsOn, &p.Days,
-		&p.StartTime, &p.EndTime, &p.CouponCode, &p.Active, &p.CreatedAt)
+		&p.StartTime, &p.EndTime, &p.CouponCode, &p.Active, &p.StoreID, &p.CreatedAt)
 	return p, err
 }
 
@@ -167,24 +169,39 @@ func (s *Service) SavePromotion(ctx context.Context, userID, businessID, id stri
 	if err := s.biz.RequireBusiness(ctx, userID, perm.CanManageCatalog, businessID); err != nil {
 		return Promotion{}, err
 	}
+	in.StoreID = emptyNil(in.StoreID)
+	if in.StoreID != nil {
+		if !apperr.IsUUID(*in.StoreID) {
+			return Promotion{}, apperr.Invalidf("storeId", "unknown store")
+		}
+		if bid, err := s.biz.StoreBusiness(ctx, *in.StoreID); err != nil || bid != businessID {
+			return Promotion{}, apperr.Invalidf("storeId", "unknown store")
+		}
+	}
+	return s.savePromotion(ctx, businessID, id, "", in)
+}
+
+// savePromotion inserts or updates a promotion; onlyStore ("" = any) limits updates to that store's own promotions.
+func (s *Service) savePromotion(ctx context.Context, businessID, id, onlyStore string, in Promotion) (Promotion, error) {
 	if err := in.clean(); err != nil {
 		return Promotion{}, err
 	}
 	args := []any{businessID, in.Name, in.Kind, in.Params, in.ProductIDs, in.CategoryIDs, in.StartsOn, in.EndsOn, in.Days,
-		in.StartTime, in.EndTime, in.CouponCode, in.Active}
+		in.StartTime, in.EndTime, in.CouponCode, in.Active, in.StoreID}
 	var p Promotion
 	var err error
 	if id == "" {
 		p, err = scanPromotion(s.pool.QueryRow(ctx, `INSERT INTO retail_promotions (business_id, name, kind, params, product_ids, category_ids,
-			starts_on, ends_on, days, start_time, end_time, coupon_code, active)
-			VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7::date, $8::date, $9, $10::time, $11::time, $12, $13) RETURNING `+promoCols, args...))
+			starts_on, ends_on, days, start_time, end_time, coupon_code, active, store_id)
+			VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7::date, $8::date, $9, $10::time, $11::time, $12, $13, $14::uuid) RETURNING `+promoCols, args...))
 	} else {
 		if !apperr.IsUUID(id) {
 			return Promotion{}, apperr.ErrNotFound
 		}
 		p, err = scanPromotion(s.pool.QueryRow(ctx, `UPDATE retail_promotions SET name = $2, kind = $3, params = $4, product_ids = $5::uuid[],
 			category_ids = $6::uuid[], starts_on = $7::date, ends_on = $8::date, days = $9, start_time = $10::time, end_time = $11::time,
-			coupon_code = $12, active = $13, updated_at = now() WHERE business_id = $1 AND id = $14 RETURNING `+promoCols, append(args, id)...))
+			coupon_code = $12, active = $13, store_id = $14::uuid, updated_at = now()
+			WHERE business_id = $1 AND id = $15 AND ($16 = '' OR store_id::text = $16) RETURNING `+promoCols, append(args, id, onlyStore)...))
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, apperr.ErrNotFound
@@ -206,13 +223,13 @@ func (s *Service) DeletePromotion(ctx context.Context, userID, businessID, id st
 	return err
 }
 
-// ActivePromotions loads the promotions that are on, for pricing a sale.
+// ActivePromotions loads the promotions that are on at a store (every-store ones and its own), for pricing a sale.
 func ActivePromotions(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, businessID string) ([]promo.Promotion, error) {
+}, businessID, storeID string) ([]promo.Promotion, error) {
 	rows, err := q.Query(ctx, `SELECT id, name, kind, params, product_ids::text[], category_ids::text[], starts_on, ends_on, days,
 		COALESCE(to_char(start_time, 'HH24:MI:SS'), ''), COALESCE(to_char(end_time, 'HH24:MI:SS'), ''), coupon_code
-		FROM retail_promotions WHERE business_id = $1 AND active`, businessID)
+		FROM retail_promotions WHERE business_id = $1 AND active AND (store_id IS NULL OR store_id::text = $2)`, businessID, storeID)
 	if err != nil {
 		return nil, err
 	}

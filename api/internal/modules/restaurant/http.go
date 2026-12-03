@@ -91,6 +91,40 @@ func (h *handlers) register(r module.Routes) {
 		apperr.Reply(c, http.StatusNoContent, nil, s.ArchiveIngredient(c.Request.Context(), uid(c), c.Param("bid"), c.Param("gid")))
 	})
 
+	// Chain controls (head office).
+	b.GET("/chain", func(c *gin.Context) {
+		v, err := s.ChainPolicy(c.Request.Context(), uid(c), c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	b.PUT("/chain", func(c *gin.Context) {
+		var in ChainPolicy
+		if bind(c, &in) {
+			v, err := s.SaveChainPolicy(c.Request.Context(), uid(c), c.Param("bid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	b.GET("/price-zones", func(c *gin.Context) {
+		v, err := s.PriceZones(c.Request.Context(), uid(c), c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	b.POST("/price-zones", func(c *gin.Context) {
+		var in PriceZone
+		if bind(c, &in) {
+			v, err := s.SavePriceZone(c.Request.Context(), uid(c), c.Param("bid"), "", in)
+			apperr.Reply(c, http.StatusCreated, v, err)
+		}
+	})
+	b.PUT("/price-zones/:zid", func(c *gin.Context) {
+		var in PriceZone
+		if bind(c, &in) {
+			v, err := s.SavePriceZone(c.Request.Context(), uid(c), c.Param("bid"), c.Param("zid"), in)
+			apperr.Reply(c, http.StatusOK, v, err)
+		}
+	})
+	b.DELETE("/price-zones/:zid", func(c *gin.Context) {
+		apperr.Reply(c, http.StatusNoContent, nil, s.DeletePriceZone(c.Request.Context(), uid(c), c.Param("bid"), c.Param("zid")))
+	})
+
 	// /stores/:sid/restaurant — one outlet.
 	p := r.Store
 	p.GET("/menu", func(c *gin.Context) {

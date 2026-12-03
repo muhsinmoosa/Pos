@@ -129,8 +129,13 @@ type Item struct {
 // OutletStatus is a dish at one outlet: its price there and whether it can be ordered now.
 type OutletStatus struct {
 	Price int64 `json:"price"`
-	// PriceOverride is this outlet's own price, or null when it uses the menu price.
+	// PriceOverride is this outlet's own price, or null when it uses the zone or menu price.
 	PriceOverride *int64 `json:"priceOverride"`
+	// ZonePrice is the price of the outlet's price zone, or null (none, or the dish isn't priced in it).
+	ZonePrice *int64 `json:"zonePrice"`
+	// The chain policy keeps this caller from changing the price or the on/off switch here (head office isn't bound).
+	PriceLocked  bool `json:"priceLocked"`
+	SwitchLocked bool `json:"switchLocked"`
 	// Switched on by staff (a dish "86'd" for the day is switched off).
 	Enabled bool `json:"enabled"`
 	// Portions the ingredients on hand allow; null when the dish has no recipe (stock not tracked).
@@ -471,15 +476,18 @@ func (s *Service) Items(ctx context.Context, userID, businessID string, activeOn
 	return out, s.loadRecipes(ctx, out)
 }
 
-// outletMenuSQL: active dishes with the outlet's price, staff switch, portions left and their category's channels
-// and hours ($1 business, $2 store).
-const outletMenuSQL = `SELECT ` + itemCols + `, COALESCE(o.price_override, i.price), o.price_override, COALESCE(o.available, true),
+// outletMenuSQL: active dishes with the outlet's price (its override, else its zone's, else the menu's), staff
+// switch, portions left and their category's channels and hours ($1 business, $2 store).
+const outletMenuSQL = `SELECT ` + itemCols + `, COALESCE(o.price_override, zp.price, i.price), o.price_override, zp.price,
+	COALESCE(o.available, true),
 	(SELECT min(GREATEST(COALESCE(st.quantity_milli, 0), 0) / r.quantity_milli) FROM restaurant_recipe_lines r
 		LEFT JOIN restaurant_ingredient_stock st ON st.store_id = $2 AND st.ingredient_id = r.ingredient_id
 		WHERE r.item_id = i.id),
 	COALESCE(c.channels, '{}'), to_char(c.available_from, 'HH24:MI'), to_char(c.available_to, 'HH24:MI')
 	FROM restaurant_items i
 	LEFT JOIN restaurant_item_outlet o ON o.store_id = $2 AND o.item_id = i.id
+	LEFT JOIN restaurant_outlet_zones oz ON oz.store_id = $2
+	LEFT JOIN restaurant_zone_prices zp ON zp.zone_id = oz.zone_id AND zp.item_id = i.id
 	LEFT JOIN restaurant_categories c ON c.id = i.category_id
 	WHERE i.business_id = $1 AND i.active`
 
@@ -488,7 +496,7 @@ func scanOutletItem(row pgx.Row, now string) (Item, error) {
 	var st OutletStatus
 	var catChannels []string
 	var catFrom, catTo *string
-	it, err := scanItem(row, &st.Price, &st.PriceOverride, &st.Enabled, &st.PortionsLeft, &catChannels, &catFrom, &catTo)
+	it, err := scanItem(row, &st.Price, &st.PriceOverride, &st.ZonePrice, &st.Enabled, &st.PortionsLeft, &catChannels, &catFrom, &catTo)
 	st.Channels = it.Channels
 	if len(st.Channels) == 0 {
 		st.Channels = catChannels
@@ -508,7 +516,11 @@ func (s *Service) OutletMenu(ctx context.Context, userID, storeID string) ([]Ite
 	if err := s.biz.RequireStore(ctx, userID, authz.CanView, storeID); err != nil {
 		return nil, err
 	}
-	return s.outletMenu(ctx, s.pool, storeID, nil)
+	items, err := s.outletMenu(ctx, s.pool, storeID, nil)
+	if err != nil {
+		return nil, err
+	}
+	return items, s.markLocks(ctx, userID, storeID, items)
 }
 
 type querier interface {
@@ -601,7 +613,7 @@ type OutletInput struct {
 	PriceOverride *int64 `json:"priceOverride"` // null = the menu price
 }
 
-// SetOutletItem switches a dish on or off at an outlet, or sets its price there.
+// SetOutletItem switches a dish on or off at an outlet, or sets its price there, as the chain policy allows.
 func (s *Service) SetOutletItem(ctx context.Context, userID, storeID, itemID string, in OutletInput) (Item, error) {
 	if err := s.biz.RequireStore(ctx, userID, CanRunOutlet, storeID); err != nil {
 		return Item{}, err
@@ -611,6 +623,9 @@ func (s *Service) SetOutletItem(ctx context.Context, userID, storeID, itemID str
 	}
 	if in.PriceOverride != nil && *in.PriceOverride < 0 {
 		return Item{}, apperr.Invalidf("priceOverride", "0 or more")
+	}
+	if err := s.checkOutletChange(ctx, userID, storeID, itemID, in); err != nil {
+		return Item{}, err
 	}
 	tag, err := s.pool.Exec(ctx, `INSERT INTO restaurant_item_outlet (store_id, item_id, business_id, available, price_override)
 		SELECT st.id, i.id, st.business_id, $3, $4 FROM stores st JOIN restaurant_items i ON i.business_id = st.business_id
@@ -631,7 +646,7 @@ func (s *Service) SetOutletItem(ctx context.Context, userID, storeID, itemID str
 	if len(list) == 0 {
 		return Item{}, apperr.Invalidf("itemId", "this item is not active on the menu")
 	}
-	return list[0], nil
+	return list[0], s.markLocks(ctx, userID, storeID, list)
 }
 
 // menuChanged: the menu changed for a business; online channels re-send it.

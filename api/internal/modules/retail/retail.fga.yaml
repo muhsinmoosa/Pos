@@ -17,10 +17,28 @@ tests:
     check:
       - user: user:anne
         object: business:acme
-        assertions: { can_manage_catalog: true }
+        assertions: { can_manage_catalog: true, can_manage_chain: true }
+      - user: user:adam
+        object: business:acme
+        assertions: { can_manage_chain: true }
       - user: user:mia
         object: business:acme
-        assertions: { can_manage_catalog: false }
+        assertions: { can_manage_catalog: false, can_manage_chain: false }
+      - user: user:mia
+        object: store:main
+        assertions: { can_run_store_promotions: true }
+      - user: user:mia
+        object: store:north
+        assertions: { can_run_store_promotions: false }
+      - user: user:carl
+        object: store:main
+        assertions: { can_run_store_promotions: false }
+      - user: user:anne
+        object: store:north
+        assertions: { can_run_store_promotions: true }
+      - user: user:help
+        object: store:main
+        assertions: { can_run_store_promotions: false }
       - user: user:carl
         object: store:main
         assertions: { can_sell: true, can_refund: false, can_view_reports: false, can_manage_inventory: false, can_view: true }
