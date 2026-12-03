@@ -282,6 +282,8 @@ const defaultLedger = (role: string) =>
 const providerName = (t: string) =>
   ({ sandbox: "Sandbox (test terminal)", pinelabs: "Pine Labs (Plutus Cloud)", razorpay_pos: "Razorpay POS (Ezetap)" })[t] ?? t;
 
+const upiProviderName = (t: string) => ({ sandbox: "Sandbox (test QR that pays itself)", razorpay: "Razorpay" })[t] ?? t;
+
 export function PaymentsTab({ business }: { business: Business }) {
   const stores = useQuery({ queryKey: ["stores", business.id], queryFn: () => api.stores(business.id) });
   return (
@@ -289,24 +291,55 @@ export function PaymentsTab({ business }: { business: Business }) {
       business={business}
       section="payments"
       title="Payments"
-      intro="Dynamic UPI QR codes carry the exact amount; card terminals get the amount pushed from the till."
+      intro="UPI QR codes carry the exact amount; card terminals get the amount pushed from the till. UPI works in India only."
     >
       {(v, set, g) => {
         const fields = g.available.terminalFields ?? {};
-        const accountFields = (p: string) => (fields[p] ?? []).filter((f) => !f.device);
+        const upiProviders = g.available.upiProviders ?? [];
+        const upiFields = g.available.upiProviderFields ?? {};
+        const accountFields = (p: string) => {
+          const f = (fields[p] ?? []).filter((x) => !x.device);
+          return f.length ? f : (upiFields[p] ?? []);
+        };
         const deviceFields = (p: string) => (fields[p] ?? []).filter((f) => f.device);
         const providers = g.available.terminals;
         // Providers whose account the business may need: offered ones with account fields.
-        const accounts = providers.filter((p) => accountFields(p).length > 0);
+        const accounts = [
+          ...providers.filter((p) => accountFields(p).length > 0),
+          // The UPI provider's account: when it is chosen, or still saved (so it can be removed).
+          ...upiProviders.filter((p) => !providers.includes(p) && (upiFields[p] ?? []).length > 0 && (v.upiProvider === p || v.connected.includes(p))),
+        ];
+        const accountTitle = (p: string) => (providers.includes(p) ? providerName(p) : upiProviderName(p));
         const setCred = (p: string, name: string, value: string) =>
           set({ ...v, credentials: { ...v.credentials, [p]: { ...(v.credentials?.[p] ?? {}), [name]: value } } });
         const setTerminal = (i: number, t: CardTerminal) => set({ ...v, terminals: v.terminals.map((x, j) => (j === i ? t : x)) });
         return (
           <>
-            <label className="field">
-              <span>UPI ID for QR codes</span>
-              <input value={v.upiVpa} placeholder="shopname@okaxis" onChange={(e) => set({ ...v, upiVpa: e.target.value.trim() })} />
-            </label>
+            {(upiProviders.length > 0 || v.upiProvider) && (
+              <label className="field">
+                <span>Who confirms a UPI QR payment</span>
+                <select value={v.upiProvider ?? ""} onChange={(e) => set({ ...v, upiProvider: e.target.value })}>
+                  <option value="">Cashier confirms (checks your UPI app)</option>
+                  {upiProviders.map((p) => (
+                    <option key={p} value={p}>
+                      {upiProviderName(p)} confirms (the till finishes by itself)
+                    </option>
+                  ))}
+                  {v.upiProvider && !upiProviders.includes(v.upiProvider) && <option value={v.upiProvider}>{upiProviderName(v.upiProvider)} (no longer offered)</option>}
+                </select>
+              </label>
+            )}
+            {v.upiProvider ? (
+              <p className="muted small">
+                {upiProviderName(v.upiProvider)} makes a QR code for each bill and tells the till when it is paid, so nobody has to check a phone.
+                The money goes to your {upiProviderName(v.upiProvider)} account{(upiFields[v.upiProvider] ?? []).length > 0 ? "; enter it below" : ""}.
+              </p>
+            ) : (
+              <label className="field">
+                <span>UPI ID for QR codes</span>
+                <input value={v.upiVpa} placeholder="shopname@okaxis" onChange={(e) => set({ ...v, upiVpa: e.target.value.trim() })} />
+              </label>
+            )}
             <label className="field">
               <span>Name shown to the payer</span>
               <input value={v.upiPayee} placeholder={business.name} onChange={(e) => set({ ...v, upiPayee: e.target.value })} />
@@ -317,13 +350,15 @@ export function PaymentsTab({ business }: { business: Business }) {
               const removing = v.credentials?.[p] === null;
               return (
                 <div key={p}>
-                  <h3>{providerName(p)} account</h3>
+                  <h3>{accountTitle(p)} account</h3>
                   <p className="muted small">
                     {removing
                       ? "The account will be removed when you save."
                       : saved
                         ? "Saved. The values are never shown again; fill in a field only to change it."
-                        : "From your provider's onboarding mail. Saved encrypted."}
+                        : providers.includes(p)
+                          ? "From your provider's onboarding mail. Saved encrypted."
+                          : "From the API keys page of your account with them. Saved encrypted."}
                   </p>
                   {!removing &&
                     accountFields(p).map((f) => (

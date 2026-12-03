@@ -1,4 +1,4 @@
-import { ApiError, hasCardTerminal, parseMoney, toMoneyInput, type PaymentMethod, type RestaurantOrder } from "@pos/api-client";
+import { ApiError, hasCardTerminal, hasUpiQr, parseMoney, toMoneyInput, type PaymentMethod, type RestaurantOrder } from "@pos/api-client";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Fragment, useMemo, useRef, useState } from "react";
 import { Modal } from "../../components/Modal";
@@ -505,7 +505,7 @@ export function PayModal({
       </Modal>
     );
 
-  const terminalFor = method === "upi" && g?.payments.upiVpa ? "upi" : method === "card" && hasCardTerminal(g?.payments, sid) ? "card" : null;
+  const terminalFor = method === "upi" && hasUpiQr(g?.payments) ? "upi" : method === "card" && hasCardTerminal(g?.payments, sid) ? "card" : null;
   return (
     <Modal
       title={`Payment — ${m(due)} due`}

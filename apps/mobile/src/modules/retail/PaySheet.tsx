@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { GrowthSettings, PaymentInput, PaymentIntent, PaymentMethod, Voucher } from "@pos/api-client";
-import { hasCardTerminal } from "@pos/api-client";
+import { hasCardTerminal, hasUpiQr } from "@pos/api-client";
 import { api } from "../../api";
 import { errorMessage } from "../../errors";
 import { formatMoney, parseMoney, toMoneyInput } from "../../format";
@@ -71,7 +71,7 @@ export function PaySheet({
     ...(loyalty ? (["points"] as const) : []),
     "voucher",
   ];
-  const upiQr = !!growth?.payments.upiVpa;
+  const upiQr = hasUpiQr(growth?.payments);
   const terminal = hasCardTerminal(growth?.payments);
   const [payments, setPayments] = useState<PaymentInput[]>([]);
   const [method, setMethod] = useState<PaymentMethod>("cash");

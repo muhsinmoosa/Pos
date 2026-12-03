@@ -492,6 +492,11 @@ export interface PaymentSettings {
   /** UPI ID for dynamic QR codes, e.g. kochimart@okaxis. */
   upiVpa: string;
   upiPayee: string;
+  /**
+   * Who says a UPI QR payment arrived: "" = the cashier (QR from upiVpa), else a provider from
+   * available.upiProviders, which makes the QR code and confirms the payment itself.
+   */
+  upiProvider: string;
   terminals: CardTerminal[];
   /**
    * Write only: the business's account at a provider, field → value. A blank field keeps the saved value; null
@@ -514,6 +519,9 @@ export interface GrowthSettings {
     einvoiceProviders: string[];
     terminals: string[];
     terminalFields: Record<string, TerminalField[]>;
+    /** UPI QR providers that confirm payments themselves, and the account fields each asks for. */
+    upiProviders: string[];
+    upiProviderFields: Record<string, TerminalField[]>;
     ledgerRoles: string[];
     /** "in_irn" (India), "sa_zatca" (Saudi Arabia) or "" when the country has no built-in scheme. */
     einvoiceKind: string;
@@ -720,8 +728,12 @@ export interface PaymentIntent {
   refModule: string;
   refId: string;
   refNo: string;
-  /** upi://pay… — show it as a QR code (qrSvg / qrMatrix). */
+  /** upi://pay… — show it as a QR code (qrSvg / qrMatrix). Empty for a provider's QR code (see qrImage). */
   link: string;
+  /** A provider's QR code as a picture (data: URI): show it as it is. Sent only by startPayment, not by later reads. */
+  qrImage: string;
+  /** The provider reports the result (cards, a UPI provider's QR): poll `payment`; the cashier can't confirm it. */
+  providerConfirmed: boolean;
   providerRef: string;
   /** Card: the terminal's ID in the payments settings. */
   terminal: string;

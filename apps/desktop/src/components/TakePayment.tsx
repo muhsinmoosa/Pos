@@ -15,6 +15,8 @@ import { QrCode } from "./QrCode";
  *     onPaid={(intent) => addPayment({ method: "upi", amount: intent.amount, intentId: intent.id })} onClose={…} />
  *
  * UPI: shows the QR (also on the customer display); the cashier confirms when the money shows in the UPI app.
+ * When the business uses a UPI provider (Settings → Payments), the provider's QR picture is shown instead and the
+ * payment finishes by itself once the provider says it is paid.
  * Card: pushes the amount to this counter's terminal and polls until it is approved or declined. When the store has
  * several terminals the cashier picks one once; this computer remembers it (counterTerminal).
  */
@@ -38,6 +40,8 @@ export function TakePayment({
   const { store, currency } = useSession();
   const sid = store!.id;
   const [p, setP] = useState<PaymentIntent | null>(null);
+  // A provider's QR picture comes only with the start; later reads leave it out.
+  const [qrImage, setQrImage] = useState("");
   const [err, setErr] = useState("");
   const [choose, setChoose] = useState<CardTerminal[] | null>(null);
   const started = useRef(false);
@@ -49,7 +53,17 @@ export function TakePayment({
         (x) => {
           setP(x);
           if (x.terminal) counterTerminal.set(sid, x.terminal);
-          if (x.link) showOnCustomerDisplay({ storeName: store!.name, currency, lines: [], total: amount, message: "Scan to pay", qr: x.link });
+          setQrImage(x.qrImage ?? "");
+          if (x.link || x.qrImage)
+            showOnCustomerDisplay({
+              storeName: store!.name,
+              currency,
+              lines: [],
+              total: amount,
+              message: "Scan to pay",
+              qr: x.link || undefined,
+              qrImage: x.qrImage || undefined,
+            });
         },
         async (e) => {
           // No terminal remembered here (or it was removed): let the cashier pick this counter's.
@@ -73,21 +87,45 @@ export function TakePayment({
     start(method === "card" ? counterTerminal.get(sid) || undefined : undefined);
   }, [start, method, sid]);
 
-  // Card: poll the terminal.
+  // Card or a provider's QR: ask the server (which asks the provider) until it is settled.
+  const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!p || p.method !== "card" || p.status !== "pending") return;
-    const t = setTimeout(() => api.payment(sid, p.id).then(setP, (e) => setErr(errorMessage(e))), 1500);
+    if (!p || !polled(p) || p.status !== "pending") return;
+    const t = setTimeout(
+      () =>
+        api.payment(sid, p.id).then(
+          (x) => {
+            setErr("");
+            setP(x);
+          },
+          (e) => {
+            setErr(errorMessage(e));
+            setTick((n) => n + 1); // offline for a moment: keep asking
+          },
+        ),
+      p.method === "upi" ? 2000 : 1500,
+    );
     return () => clearTimeout(t);
-  }, [p, sid]);
+  }, [p, sid, tick]);
 
   useEffect(() => {
     if (p?.status === "succeeded") onPaid(p);
   }, [p, onPaid]);
 
   const cancel = async () => {
-    if (p?.status === "pending") await api.cancelPayment(sid, p.id).catch(() => undefined);
+    if (p?.status === "pending") {
+      try {
+        await api.cancelPayment(sid, p.id);
+      } catch (e) {
+        // The customer paid just as the cashier cancelled: the payment stands, so finish it.
+        const now = await api.payment(sid, p.id).catch(() => null);
+        if (now?.status === "succeeded") return setP(now);
+        void e; // otherwise it is over either way (already cancelled or failed), or we are offline: close
+      }
+    }
     onClose();
   };
+  const viaProvider = p?.method === "upi" && polled(p);
   const confirm = () => api.confirmPayment(sid, p!.id).then(setP, (e) => setErr(errorMessage(e)));
 
   return (
@@ -97,7 +135,7 @@ export function TakePayment({
       footer={
         <>
           <button onClick={() => void cancel()}>Cancel</button>
-          {p?.method === "upi" && p.status === "pending" && (
+          {p?.method === "upi" && !viaProvider && p.status === "pending" && (
             <button className="primary" onClick={() => void confirm()}>
               Payment received
             </button>
@@ -108,7 +146,15 @@ export function TakePayment({
       <div className="c">
         <div className="big-num">{money(amount, currency)}</div>
         {p?.method === "upi" && p.link && <QrCode text={p.link} size={240} label="UPI payment QR" />}
-        {p?.method === "upi" && <p className="muted small">Ask the customer to scan with any UPI app. Confirm once the payment shows in your UPI app.</p>}
+        {viaProvider && qrImage && p.status === "pending" && <img className="qr-image" src={qrImage} alt="UPI payment QR" />}
+        {p?.method === "upi" && !viaProvider && (
+          <p className="muted small">Ask the customer to scan with any UPI app. Confirm once the payment shows in your UPI app.</p>
+        )}
+        {viaProvider && p.status === "pending" && (
+          <p className="muted small">Ask the customer to scan with any UPI app. This closes by itself as soon as the payment arrives.</p>
+        )}
+        {viaProvider && p.status === "failed" && <p>Not paid: {p.error || "the payment failed"}. Cancel and try again, or take the payment another way.</p>}
+        {viaProvider && p.status === "cancelled" && <p>This QR code was cancelled.</p>}
         {p?.method === "card" && <p>{p.status === "pending" ? "Waiting for the card on the terminal…" : p.status === "failed" ? `Declined: ${p.error}` : p.status}</p>}
         {choose && !p && (
           <div>
@@ -134,6 +180,9 @@ export function TakePayment({
     </Modal>
   );
 }
+
+/** Payments the provider settles: cards and a UPI provider's QR codes. (provider "upi_qr" = the cashier confirms.) */
+const polled = (p: PaymentIntent) => p.providerConfirmed ?? p.method === "card";
 
 /** The card terminal at this counter, per store, kept on this computer (Settings → Payments lists them). */
 export const counterTerminal = {

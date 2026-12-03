@@ -124,7 +124,9 @@ through the receipt printer. The customer display is a second window, full scree
 serial support, so no native module); the main process picks the configured port in `select-serial-port`.
 Modules print through `src/lib/hardware/print.ts` and take UPI/card payments with `components/TakePayment.tsx`.
 Card terminals are set up in Settings → Payments (provider accounts and terminals per store); when a store has
-several, the till asks once which one is at its counter and remembers it on this computer.
+several, the till asks once which one is at its counter and remembers it on this computer. Settings → Payments also
+chooses who confirms a UPI QR payment: the cashier, or a provider (Razorpay), whose QR picture the till shows (as a
+`data:` image, so the content-security policy stays `img-src 'self' data:`) and which ends the payment by itself.
 
 ## Modules and roles
 

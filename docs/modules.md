@@ -64,8 +64,8 @@ customerID, spend, business.PointsEntry{…RefID: saleID})` where `spend` is wha
   document without a date range (the till's "Generate e-invoice" button: `POST /stores/:sid/einvoices`).
 
 **Settings** a module may read: `g, err := biz.Growth(ctx, q, bid)` (or the client's
-`growthSettings`): `Loyalty` (to offer "Pay with points"), `Payments.UPIVPA` / `Payments.Terminals` (to offer QR and
-terminal buttons; the client's `hasCardTerminal(g.payments, storeId)`), `Messaging.AutoReceipt`.
+`growthSettings`): `Loyalty` (to offer "Pay with points"), `Payments.UPIVPA` or `Payments.UPIProvider` / `Payments.Terminals` (to offer QR and
+terminal buttons; the client's `hasUpiQr(g.payments)` and `hasCardTerminal(g.payments, storeId)`), `Messaging.AutoReceipt`.
 
 **Apps.** Desktop: `components/TakePayment.tsx` (`<TakePayment method="upi"|"card" amount refModule refId refNo
 onPaid={(intent) => …intentId: intent.id} onClose />`), `lib/hardware/print.ts` (`printReceiptDoc(doc, html,
