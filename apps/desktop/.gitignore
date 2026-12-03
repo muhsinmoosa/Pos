@@ -4,3 +4,4 @@ out
 release
 *.log
 .env.local
+.test-build/

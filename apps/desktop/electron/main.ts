@@ -153,7 +153,7 @@ function registerIpc() {
     if (!Array.isArray(bytes) || bytes.length > 1_000_000 || !bytes.every((b) => Number.isInteger(b) && b >= 0 && b < 256)) {
       throw new Error("Invalid print data");
     }
-    return printRaw(target, bytes as number[]);
+    return printRaw(target, bytes as number[], async () => ((await mainWindow?.webContents.getPrintersAsync()) ?? []).map((p) => p.name));
   });
   ipcMain.handle("display:open", (e) => {
     trusted(e);

@@ -1,4 +1,4 @@
-import { parseMoney, toMoneyInput, type PaymentInput, type PaymentIntent, type PaymentMethod, type Voucher } from "@pos/api-client";
+import { hasCardTerminal, parseMoney, toMoneyInput, type PaymentInput, type PaymentIntent, type PaymentMethod, type Voucher } from "@pos/api-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { TakePayment } from "../../components/TakePayment";
@@ -210,7 +210,7 @@ export function PayModal({
     setTaking({ method, amount });
   };
   const deviceLabel =
-    method === "upi" && growth?.payments.upiVpa ? "Show UPI QR" : method === "card" && growth?.payments.terminal ? "Send to card terminal" : null;
+    method === "upi" && growth?.payments.upiVpa ? "Show UPI QR" : method === "card" && hasCardTerminal(growth?.payments) ? "Send to card terminal" : null;
 
   const onKey = (e: React.KeyboardEvent) => {
     if (taking) return;

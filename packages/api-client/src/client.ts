@@ -257,7 +257,11 @@ export class PosClient {
   ) => this.request<EInvoice>("POST", `/businesses/${bid}/einvoices/${id}/eway-bill`, e);
 
   // Payments by dynamic UPI QR or card terminal. Pass the succeeded intent's id with the module payment (intentId).
-  startPayment = (sid: string, p: { method: "upi" | "card"; amount: number; refModule?: string; refId?: string; refNo?: string }) =>
+  /** Card: `terminal` is the counter's terminal ID; it may be left out when the store has only one. */
+  startPayment = (
+    sid: string,
+    p: { method: "upi" | "card"; amount: number; refModule?: string; refId?: string; refNo?: string; terminal?: string },
+  ) =>
     this.request<PaymentIntent>("POST", `/stores/${sid}/payments`, p);
   /** Poll while pending (asks the card terminal). */
   payment = (sid: string, pid: string) => this.request<PaymentIntent>("GET", `/stores/${sid}/payments/${pid}`);

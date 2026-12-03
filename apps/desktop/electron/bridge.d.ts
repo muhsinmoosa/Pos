@@ -49,7 +49,7 @@ export interface PosBridge {
   signOut(opts?: { endSession?: boolean }): Promise<void>;
   printReceipt(html: string, opts?: PrintOptions): Promise<{ ok: boolean; error?: string }>;
   listPrinters(): Promise<PrinterInfo[]>;
-  /** ESC/POS bytes to a network (TCP 9100) or system (CUPS raw) printer. */
+  /** ESC/POS bytes to a network (TCP 9100) or system (CUPS raw; Windows spooler RAW) printer. */
   printRaw(target: RawPrinter, bytes: number[]): Promise<{ ok: boolean; error?: string }>;
   /** Opens the customer display window (on a second screen when there is one). */
   openCustomerDisplay(): Promise<void>;

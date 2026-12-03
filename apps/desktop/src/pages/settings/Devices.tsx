@@ -131,6 +131,10 @@ function PrinterPicker({ value, printers, onChange }: { value: PrinterTarget; pr
               </option>
             ))}
           </select>
+          <small className="muted">
+            Linux and macOS: a raw CUPS queue. Windows: the bytes go to the spooler as RAW; use the printer maker's ESC/POS driver
+            or “Generic / Text Only” (some newer “v4” drivers refuse raw data).
+          </small>
         </label>
       )}
       {value.kind !== "html" && (

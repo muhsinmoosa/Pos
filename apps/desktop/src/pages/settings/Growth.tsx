@@ -1,4 +1,4 @@
-import type { Business, GrowthSection, GrowthSettings, MessageTemplate } from "@pos/api-client";
+import type { Business, CardTerminal, GrowthSection, GrowthSettings, MessageTemplate } from "@pos/api-client";
 import { parseMoney, toMoneyInput } from "@pos/api-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
@@ -279,38 +279,154 @@ const defaultLedger = (role: string) =>
     charges: "Service Charges",
   })[role] ?? `Output ${role.slice(4)}`;
 
+const providerName = (t: string) =>
+  ({ sandbox: "Sandbox (test terminal)", pinelabs: "Pine Labs (Plutus Cloud)", razorpay_pos: "Razorpay POS (Ezetap)" })[t] ?? t;
+
 export function PaymentsTab({ business }: { business: Business }) {
+  const stores = useQuery({ queryKey: ["stores", business.id], queryFn: () => api.stores(business.id) });
   return (
-    <Section business={business} section="payments" title="Payments" intro="Dynamic UPI QR codes carry the exact amount; card terminals get the amount pushed from the till.">
-      {(v, set, g) => (
-        <>
-          <label className="field">
-            <span>UPI ID for QR codes</span>
-            <input value={v.upiVpa} placeholder="shopname@okaxis" onChange={(e) => set({ ...v, upiVpa: e.target.value.trim() })} />
-          </label>
-          <label className="field">
-            <span>Name shown to the payer</span>
-            <input value={v.upiPayee} placeholder={business.name} onChange={(e) => set({ ...v, upiPayee: e.target.value })} />
-          </label>
-          <label className="field">
-            <span>Card terminal</span>
-            <select value={v.terminal} onChange={(e) => set({ ...v, terminal: e.target.value })}>
-              <option value="">None (card machine not linked)</option>
-              {g.available.terminals.map((t) => (
-                <option key={t} value={t}>
-                  {t === "sandbox" ? "Sandbox (test terminal)" : t}
-                </option>
-              ))}
-            </select>
-          </label>
-          {v.terminal && (
+    <Section
+      business={business}
+      section="payments"
+      title="Payments"
+      intro="Dynamic UPI QR codes carry the exact amount; card terminals get the amount pushed from the till."
+    >
+      {(v, set, g) => {
+        const fields = g.available.terminalFields ?? {};
+        const accountFields = (p: string) => (fields[p] ?? []).filter((f) => !f.device);
+        const deviceFields = (p: string) => (fields[p] ?? []).filter((f) => f.device);
+        const providers = g.available.terminals;
+        // Providers whose account the business may need: offered ones with account fields.
+        const accounts = providers.filter((p) => accountFields(p).length > 0);
+        const setCred = (p: string, name: string, value: string) =>
+          set({ ...v, credentials: { ...v.credentials, [p]: { ...(v.credentials?.[p] ?? {}), [name]: value } } });
+        const setTerminal = (i: number, t: CardTerminal) => set({ ...v, terminals: v.terminals.map((x, j) => (j === i ? t : x)) });
+        return (
+          <>
             <label className="field">
-              <span>Terminal ID</span>
-              <input value={v.terminalId} onChange={(e) => set({ ...v, terminalId: e.target.value })} />
+              <span>UPI ID for QR codes</span>
+              <input value={v.upiVpa} placeholder="shopname@okaxis" onChange={(e) => set({ ...v, upiVpa: e.target.value.trim() })} />
             </label>
-          )}
-        </>
-      )}
+            <label className="field">
+              <span>Name shown to the payer</span>
+              <input value={v.upiPayee} placeholder={business.name} onChange={(e) => set({ ...v, upiPayee: e.target.value })} />
+            </label>
+
+            {accounts.map((p) => {
+              const saved = v.connected.includes(p);
+              const removing = v.credentials?.[p] === null;
+              return (
+                <div key={p}>
+                  <h3>{providerName(p)} account</h3>
+                  <p className="muted small">
+                    {removing
+                      ? "The account will be removed when you save."
+                      : saved
+                        ? "Saved. The values are never shown again; fill in a field only to change it."
+                        : "From your provider's onboarding mail. Saved encrypted."}
+                  </p>
+                  {!removing &&
+                    accountFields(p).map((f) => (
+                      <label className="field" key={f.name}>
+                        <span>{f.label}</span>
+                        <input
+                          type={f.secret ? "password" : "text"}
+                          autoComplete="off"
+                          placeholder={saved ? "unchanged" : ""}
+                          value={v.credentials?.[p]?.[f.name] ?? ""}
+                          onChange={(e) => setCred(p, f.name, e.target.value)}
+                        />
+                      </label>
+                    ))}
+                  {saved && !removing && (
+                    <button type="button" onClick={() => set({ ...v, credentials: { ...v.credentials, [p]: null } })}>
+                      Remove account
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            <h3>Card terminals</h3>
+            <p className="muted small">
+              Each till picks its counter's terminal the first time it takes a card and remembers it. A terminal for “Any store”
+              can be used everywhere.
+            </p>
+            {v.terminals.length > 0 && (
+              <table className="table compact">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Provider</th>
+                    <th>Store</th>
+                    <th>Device</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {v.terminals.map((t, i) => (
+                    <tr key={i}>
+                      <td>
+                        <input value={t.name} placeholder="Counter 1" onChange={(e) => setTerminal(i, { ...t, name: e.target.value })} />
+                      </td>
+                      <td>
+                        <select value={t.provider} onChange={(e) => setTerminal(i, { ...t, provider: e.target.value, device: {} })}>
+                          {providers.map((p) => (
+                            <option key={p} value={p}>
+                              {providerName(p)}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        <select value={t.storeId} onChange={(e) => setTerminal(i, { ...t, storeId: e.target.value })}>
+                          <option value="">Any store</option>
+                          {(stores.data ?? []).map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        {deviceFields(t.provider).map((f) => (
+                          <input
+                            key={f.name}
+                            placeholder={f.label}
+                            title={f.label}
+                            value={t.device[f.name] ?? ""}
+                            onChange={(e) => setTerminal(i, { ...t, device: { ...t.device, [f.name]: e.target.value } })}
+                          />
+                        ))}
+                      </td>
+                      <td>
+                        <button type="button" onClick={() => set({ ...v, terminals: v.terminals.filter((_, j) => j !== i) })}>
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {providers.length > 0 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  set({
+                    ...v,
+                    terminals: [...v.terminals, { id: "", name: `Counter ${v.terminals.length + 1}`, provider: providers[0], storeId: "", device: {} }],
+                  })
+                }
+              >
+                Add card terminal
+              </button>
+            ) : (
+              <p className="muted small">This server offers no card terminal provider.</p>
+            )}
+          </>
+        );
+      }}
     </Section>
   );
 }
