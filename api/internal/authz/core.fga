@@ -35,6 +35,9 @@ type business
     define can_manage_suppliers: owner or admin
     # Offers to customers by WhatsApp/SMS (campaigns).
     define can_send_offers: owner or admin
+    # Head office of a chain: decides what locations may change themselves (prices, menus, promotions) and keeps
+    # price zones. Modules enforce their own chain rules; whoever holds this is not bound by them.
+    define can_manage_chain: owner or admin
 
 # A location of a business (shop, branch, restaurant outlet). Modules add their roles (cashier, receptionist…) and
 # permissions with `extend type store`.

@@ -20,6 +20,7 @@ data, and turning it back on brings everything back.
 | Who is calling | `auth.UserFrom(c)` (Kratos identity, from a Hydra token) |
 | Tenancy | `businesses`, `stores` (a location: shop, branch, restaurant outlet), `users` tables to reference |
 | Permission checks | `biz.RequireBusiness(ctx, user, relation, bid)` / `biz.RequireStore(ctx, user, relation, sid)`: 404 if the caller can't see it, 403 if they can see it but not do this |
+| Chain controls | Business relation `can_manage_chain` (`authz.CanManageChain`, owner/admin) is head office. A module keeps its own chain rules (what a location may change: prices, menus, promotions) in its own tables, enforces them on the server (422 with the field, or 403) for everyone else, and lets head office through; price zones are module tables too (a zone references core `stores`) |
 | Business settings | `biz.Settings(ctx, q, bid)`: currency, tax-inclusive prices, plan |
 | Plan limits | `biz.CheckLimit(ctx, tx, bid, "mymodule.things", count)`: locks the business row, 402 `plan_limit` when full |
 | Money maths | `money.Tax`, `money.DivRound` (integer minor units, basis points, half away from zero) |

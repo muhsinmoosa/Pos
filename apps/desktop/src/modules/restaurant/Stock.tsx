@@ -742,6 +742,7 @@ function DishAvailability() {
   const s = q.trim().toLowerCase();
   const list = (menu.data ?? []).filter((i) => !s || i.name.toLowerCase().includes(s) || i.shortCode.toLowerCase().startsWith(s));
   const off = menu.data?.filter((i) => i.outlet && !i.outlet.enabled).length ?? 0;
+  const first = menu.data?.[0]?.outlet;
   return (
     <section>
       <div className="filters">
@@ -750,6 +751,12 @@ function DishAvailability() {
           Switch a dish off when the kitchen can't make it today (also sold out online). {off > 0 && <span className="badge danger">{off} off</span>}
         </span>
       </div>
+      {(first?.priceLocked || first?.switchLocked) && (
+        <div className="banner">
+          Head office sets {first.priceLocked && first.switchLocked ? "prices and which dishes are on" : first.priceLocked ? "prices" : "which dishes are on"} for
+          every outlet (chain controls).
+        </div>
+      )}
       <ErrorBanner error={menu.error ?? set.error} />
       <table className="table" data-testid="availability">
         <thead>
@@ -774,7 +781,11 @@ function DishAvailability() {
                 <td>{it.categoryId ? catName.get(it.categoryId) : "—"}</td>
                 <td className="num">
                   {m(o?.price ?? it.price)}
-                  {ov != null && <span className="badge small">outlet price</span>}
+                  {ov != null ? (
+                    <span className="badge small">outlet price</span>
+                  ) : (
+                    o?.zonePrice != null && <span className="badge small">zone price</span>
+                  )}
                 </td>
                 <td className={`num ${o?.portionsLeft === 0 ? "error-text" : ""}`}>
                   {o?.portionsLeft == null ? <span className="muted">not tracked</span> : o.portionsLeft}
@@ -784,7 +795,8 @@ function DishAvailability() {
                     <input
                       type="checkbox"
                       checked={!!o?.enabled}
-                      disabled={set.isPending}
+                      disabled={set.isPending || !!o?.switchLocked}
+                      title={o?.switchLocked ? "Head office switches dishes on and off" : undefined}
                       onChange={(e) => set.mutate({ it, enabled: e.target.checked, priceOverride: ov })}
                       aria-label={`${it.name} on today`}
                     />
@@ -793,7 +805,12 @@ function DishAvailability() {
                   {o && o.enabled && !o.available && <span className="badge danger small">sold out</span>}
                 </td>
                 <td className="actions">
-                  <button className="small" onClick={() => setPriceFor(it)}>
+                  <button
+                    className="small"
+                    disabled={!!o?.priceLocked}
+                    title={o?.priceLocked ? "Head office sets prices for every outlet" : undefined}
+                    onClick={() => setPriceFor(it)}
+                  >
                     Price
                   </button>
                 </td>
@@ -841,7 +858,7 @@ function PriceDialog({
         <>
           {ov != null && (
             <button onClick={() => onSave(null)} disabled={busy}>
-              Use menu price
+              {item.outlet?.zonePrice != null ? "Use zone price" : "Use menu price"}
             </button>
           )}
           <button className="primary" disabled={!ok || busy} onClick={() => onSave(p)}>
@@ -850,7 +867,11 @@ function PriceDialog({
         </>
       }
     >
-      <p className="muted">Menu price {m(item.price)}. Leave empty to use it here too.</p>
+      <p className="muted">
+        Menu price {m(item.price)}
+        {item.outlet?.zonePrice != null && <>, zone price {m(item.outlet.zonePrice)}</>}. Leave empty to use{" "}
+        {item.outlet?.zonePrice != null ? "the zone price" : "it here too"}.
+      </p>
       <form
         onSubmit={(e) => {
           e.preventDefault();

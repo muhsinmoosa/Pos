@@ -34,21 +34,23 @@ type Item struct {
 	Quantity      float64         `json:"quantity"`
 	ReorderLevel  float64         `json:"reorderLevel"`
 	PriceOverride *int64          `json:"priceOverride"`
+	ZonePrice     *int64          `json:"zonePrice"` // the store's price zone, null when none or not priced there
 	UpdatedAt     *time.Time      `json:"updatedAt"`
 	NextExpiry    *time.Time      `json:"nextExpiry"` // batch-tracked: the earliest expiry with stock
 }
 
 const itemSelect = `SELECT ` + catalog.ProductCols + `,
-	COALESCE(i.quantity_milli, 0), COALESCE(i.reorder_milli, 0), i.price_override, i.updated_at,
+	COALESCE(i.quantity_milli, 0), COALESCE(i.reorder_milli, 0), i.price_override, zp.price, i.updated_at,
 	(SELECT min(b.expires_on) FROM retail_batches b WHERE b.store_id = s.id AND b.product_id = p.id AND b.quantity_milli > 0)
 	FROM stores s JOIN retail_products p ON p.business_id = s.business_id AND NOT p.archived
-	LEFT JOIN retail_inventory i ON i.store_id = s.id AND i.product_id = p.id`
+	LEFT JOIN retail_inventory i ON i.store_id = s.id AND i.product_id = p.id
+	LEFT JOIN retail_store_zones sz ON sz.store_id = s.id LEFT JOIN retail_zone_prices zp ON zp.zone_id = sz.zone_id AND zp.product_id = p.id`
 
 func scanItem(row pgx.Row) (Item, error) {
 	var it Item
 	var q, r int64
 	var err error
-	it.Product, err = catalog.ScanProduct(row, &q, &r, &it.PriceOverride, &it.UpdatedAt, &it.NextExpiry)
+	it.Product, err = catalog.ScanProduct(row, &q, &r, &it.PriceOverride, &it.ZonePrice, &it.UpdatedAt, &it.NextExpiry)
 	it.Quantity, it.ReorderLevel = qty.FromMilli(q), qty.FromMilli(r)
 	return it, err
 }
@@ -230,7 +232,8 @@ type Settings struct {
 	ReorderLevel  float64 `json:"reorderLevel"`
 }
 
-// UpdateSettings sets the store price (null = product price) and the reorder level.
+// UpdateSettings sets the store price (null = zone or product price) and the reorder level. When the chain rules
+// keep stores from setting prices, only head office may change the store price.
 func (s *Service) UpdateSettings(ctx context.Context, userID, storeID, productID string, in Settings) (Item, error) {
 	if err := s.biz.RequireStore(ctx, userID, perm.CanManageInventory, storeID); err != nil {
 		return Item{}, err
@@ -251,6 +254,9 @@ func (s *Service) UpdateSettings(ctx context.Context, userID, storeID, productID
 			if _, ok := err.(*apperr.Invalid); ok {
 				return apperr.ErrNotFound
 			}
+			return err
+		}
+		if err := s.checkStorePrice(ctx, tx, userID, storeID, productID, in.PriceOverride); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE retail_inventory SET price_override = $3, reorder_milli = $4, updated_at = now()
@@ -303,4 +309,25 @@ func (s *Service) Movements(ctx context.Context, userID, storeID, productID stri
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// checkStorePrice enforces the chain rules on a store price change (head office isn't bound by them).
+func (s *Service) checkStorePrice(ctx context.Context, tx pgx.Tx, userID, storeID, productID string, price *int64) error {
+	var current *int64
+	if err := tx.QueryRow(ctx, `SELECT price_override FROM retail_inventory WHERE store_id = $1 AND product_id = $2`,
+		storeID, productID).Scan(&current); err != nil {
+		return err
+	}
+	if (current == nil && price == nil) || (current != nil && price != nil && *current == *price) {
+		return nil
+	}
+	bid, err := s.biz.StoreBusiness(ctx, storeID)
+	if err != nil {
+		return err
+	}
+	p, err := catalog.LoadChainPolicy(ctx, tx, bid)
+	if err != nil || p.StorePrices || s.biz.RequireBusiness(ctx, userID, perm.CanManageChain, bid) == nil {
+		return err
+	}
+	return apperr.Invalidf("priceOverride", "head office sets prices for every store")
 }

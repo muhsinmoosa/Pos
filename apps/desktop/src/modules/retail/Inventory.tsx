@@ -44,6 +44,7 @@ export function InventoryPage() {
     enabled: !!sid,
     placeholderData: keepPreviousData,
   });
+  const chain = useQuery({ queryKey: ["retailStoreChain", sid], queryFn: () => api.retail.storeChain(sid), enabled: !!sid });
 
   if (!store) return <div className="empty">Select a store.</div>;
 
@@ -102,8 +103,12 @@ export function InventoryPage() {
                     </td>
                     <td className="num">{qty(it.reorderLevel)}</td>
                     <td className="num">
-                      {money(it.priceOverride ?? it.product.price, currency)}
-                      {it.priceOverride != null && <span className="badge small">store price</span>}
+                      {money(it.priceOverride ?? it.zonePrice ?? it.product.price, currency)}
+                      {it.priceOverride != null ? (
+                        <span className="badge small">store price</span>
+                      ) : (
+                        it.zonePrice != null && <span className="badge small">zone price</span>
+                      )}
                     </td>
                     <td className="muted small">{it.updatedAt ? dateTime(it.updatedAt, store.timezone) : "—"}</td>
                     <td className="actions">
@@ -138,7 +143,9 @@ export function InventoryPage() {
         </>
       )}
       {adjust && <AdjustDialog sid={sid} item={adjust} onClose={() => setAdjust(null)} />}
-      {settings && <SettingsDialog sid={sid} item={settings} currency={currency} onClose={() => setSettings(null)} />}
+      {settings && (
+        <SettingsDialog sid={sid} item={settings} currency={currency} locked={!!chain.data?.pricesLocked} onClose={() => setSettings(null)} />
+      )}
       {history && <HistoryDialog sid={sid} item={history} timezone={store.timezone} onClose={() => setHistory(null)} />}
       {batches && <BatchesDialog sid={sid} item={batches} currency={currency} onClose={() => setBatches(null)} />}
     </div>
@@ -264,11 +271,14 @@ function SettingsDialog({
   sid,
   item,
   currency,
+  locked,
   onClose,
 }: {
   sid: string;
   item: InventoryItem;
   currency: string;
+  /** Chain controls: head office sets prices for every store. */
+  locked: boolean;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -310,9 +320,13 @@ function SettingsDialog({
         }}
       >
         <label className="field">
-          <span>Store price ({currency}) — leave empty to use the catalog price {money(item.product.price, currency)}</span>
-          <input inputMode="decimal" value={override} onChange={(e) => setOverride(e.target.value)} autoFocus />
+          <span>
+            Store price ({currency}) — leave empty to use the {item.zonePrice != null ? "zone" : "catalog"} price{" "}
+            {money(item.zonePrice ?? item.product.price, currency)}
+          </span>
+          <input inputMode="decimal" value={override} disabled={locked} onChange={(e) => setOverride(e.target.value)} autoFocus />
         </label>
+        {locked && <p className="muted small">Head office sets prices for every store (chain controls).</p>}
         <label className="field">
           <span>Reorder level ({item.product.unit})</span>
           <input inputMode="decimal" value={reorder} onChange={(e) => setReorder(e.target.value)} />

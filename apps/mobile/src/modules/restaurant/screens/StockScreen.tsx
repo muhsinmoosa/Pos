@@ -310,6 +310,7 @@ function Dishes({ sid, businessId }: { sid: string; businessId: string }) {
           <TextInput value={q} onChangeText={setQ} placeholder="Search dishes" placeholderTextColor={colors.muted} style={s.input} />
           <Chips options={["all", "off"] as const} value={onlyOff ? "off" : "all"} onChange={(v) => setOnlyOff(v === "off")} labels={{ all: "All dishes", off: "Sold out / off" }} />
           <Muted>Switched-off dishes can't be ordered here or online. Menu and recipes are edited on the desktop app.</Muted>
+          {items?.[0]?.outlet?.switchLocked ? <Muted>Head office switches dishes on and off for every outlet (chain controls).</Muted> : null}
           {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
         </View>
       }
@@ -334,7 +335,7 @@ function Dishes({ sid, businessId }: { sid: string; businessId: string }) {
               </View>
               <Switch
                 value={o?.enabled ?? true}
-                disabled={saving === item.id}
+                disabled={saving === item.id || !!o?.switchLocked}
                 onValueChange={(v) => toggle(item, v)}
                 trackColor={{ true: colors.primary }}
               />

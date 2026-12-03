@@ -22,7 +22,8 @@ gst.gov.in before building to them._
   components per line, customers and credit, invoice numbers, approvals, shifts, core reports), the Phase 3 table
   below, and the growth payments (points, vouchers, UPI QR, card terminal, bill messages, e-invoices). Since then:
   refunds of paid bills as credit notes (own series, by item or amount, in the core reports and GSTR-1 cdnr), the
-  central kitchen, and points on online orders whose platform phone matches a customer.
+  central kitchen, and points on online orders whose platform phone matches a customer. Since then: chain controls
+  and price zones (both modules), refunds by item on mobile, and the accountant's files shared from the phone.
 
 ## Gaps
 
@@ -76,7 +77,7 @@ gst.gov.in before building to them._
 | Tally export, then Zoho Books/QuickBooks/Xero | T (India) — **built:** Tally XML vouchers with ledger mapping, journal CSV |
 | Hardware: ESC/POS thermal printing, cash drawer, live scale read, customer display | T — **built (desktop):** raw printing over the network, CUPS and the Windows spooler (winspool RAW through PowerShell, no native module; not yet tried on a Windows till), drawer kick, Web Serial scale, second-screen display |
 | Owner dashboard on mobile with live sales and alerts | C — **built:** today/this week dashboard with alerts (low stock, expiry, transfers and indents, dues, cash differences, many refunds) from the core and each module (`module.Alerter`), also on the desktop home |
-| Central kitchen (indents, production, transfers), chain controls | D — **built (restaurant):** an outlet marked as a central kitchen gets indents from the others, approves quantities, makes prep items (production), dispatches (its stock goes down at cost) and the outlet receives with discrepancies (audited); chain controls not yet |
+| Central kitchen (indents, production, transfers), chain controls | D — **built:** (restaurant) an outlet marked as a central kitchen gets indents from the others, approves quantities, makes prep items (production), dispatches (its stock goes down at cost) and the outlet receives with discrepancies (audited). Chain controls: head office (core `can_manage_chain`) decides whether outlets set dish prices and switch dishes on/off, and whether stores set store prices and run their own promotions (store-scoped promotions); price zones per module (outlet menu, online menus and retail tills price by zone before the location's own price); a per-location comparison report (`reports/outlets`). The menu was already business-wide, so a menu change reaches every outlet and every online channel |
 | Card terminals (Pine Labs, Razorpay), dynamic UPI QR | T — **built:** UPI QR (cashier confirms); Pine Labs Plutus Cloud and Razorpay POS (Ezetap push-to-pay) behind `Terminal`, provider accounts sealed per business, terminals per store picked per counter. Request shapes partly unverified against the providers (see `payments/pinelabs.go`, `ezetap.go`); provider-confirmed UPI QR (Razorpay QR API) not yet |
 
 The core pieces are wired into the modules' payment flows through the helpers in [`modules.md`](modules.md#growth-helpers-what-a-module-calls-when-it-takes-money).

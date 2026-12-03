@@ -108,6 +108,39 @@ func (h *Handlers) RegisterBusiness(r gin.IRoutes) {
 		apperr.Reply(c, http.StatusOK, st, err)
 	})
 
+	r.GET("/chain", func(c *gin.Context) {
+		v, err := h.svc.ChainPolicy(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	r.PUT("/chain", func(c *gin.Context) {
+		var in ChainPolicy
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		v, err := h.svc.SaveChainPolicy(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), in)
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	r.GET("/price-zones", func(c *gin.Context) {
+		v, err := h.svc.PriceZones(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	saveZone := func(c *gin.Context, id string, status int) {
+		var in PriceZone
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		v, err := h.svc.SavePriceZone(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), id, in)
+		apperr.Reply(c, status, v, err)
+	}
+	r.POST("/price-zones", func(c *gin.Context) { saveZone(c, "", http.StatusCreated) })
+	r.PUT("/price-zones/:zid", func(c *gin.Context) { saveZone(c, c.Param("zid"), http.StatusOK) })
+	r.DELETE("/price-zones/:zid", func(c *gin.Context) {
+		err := h.svc.DeletePriceZone(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"), c.Param("zid"))
+		apperr.Reply(c, http.StatusNoContent, nil, err)
+	})
+
 	r.GET("/promotions", func(c *gin.Context) {
 		ps, err := h.svc.Promotions(c.Request.Context(), auth.UserFrom(c).ID, c.Param("bid"))
 		apperr.Reply(c, http.StatusOK, ps, err)
@@ -183,6 +216,29 @@ func (h *Handlers) RegisterStore(r gin.IRoutes) {
 		}
 		items, total, err := h.svc.StoreCatalog(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), q, since)
 		apperr.Reply(c, http.StatusOK, gin.H{"items": items, "total": total}, err)
+	})
+	r.GET("/chain", func(c *gin.Context) {
+		v, err := h.svc.StoreChain(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	r.GET("/promotions", func(c *gin.Context) {
+		v, err := h.svc.StorePromotionList(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"))
+		apperr.Reply(c, http.StatusOK, v, err)
+	})
+	savePromo := func(c *gin.Context, id string, status int) {
+		var in Promotion
+		if err := apperr.Bind(c, &in); err != nil {
+			apperr.Write(c, err)
+			return
+		}
+		v, err := h.svc.SaveStorePromotion(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), id, in)
+		apperr.Reply(c, status, v, err)
+	}
+	r.POST("/promotions", func(c *gin.Context) { savePromo(c, "", http.StatusCreated) })
+	r.PUT("/promotions/:prid", func(c *gin.Context) { savePromo(c, c.Param("prid"), http.StatusOK) })
+	r.DELETE("/promotions/:prid", func(c *gin.Context) {
+		err := h.svc.DeleteStorePromotion(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Param("prid"))
+		apperr.Reply(c, http.StatusNoContent, nil, err)
 	})
 	r.GET("/scan", func(c *gin.Context) {
 		res, err := h.svc.Scan(c.Request.Context(), auth.UserFrom(c).ID, c.Param("sid"), c.Query("code"))

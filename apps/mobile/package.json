@@ -15,7 +15,7 @@
     "build:dev:ios": "eas build --profile development --platform ios",
     "build:preview": "eas build --profile preview --platform all",
     "build:production": "eas build --profile production --platform all",
-    "test": "tsc -p tsconfig.test.json && node --test .test-build/test/registry.test.js .test-build/test/core.test.js .test-build/test/invoice.test.js"
+    "test": "tsc -p tsconfig.test.json && node --test .test-build/test/registry.test.js .test-build/test/core.test.js .test-build/test/invoice.test.js .test-build/test/refund.test.js .test-build/test/exports.test.js"
   },
   "dependencies": {
     "@pos/api-client": "file:../../packages/api-client",
@@ -26,6 +26,7 @@
     "expo-camera": "~58.0.14",
     "expo-constants": "~58.0.16",
     "expo-crypto": "~58.0.9",
+    "expo-file-system": "~58.0.15",
     "expo-keep-awake": "~58.0.4",
     "expo-linking": "~58.0.17",
     "expo-print": "~58.0.9",

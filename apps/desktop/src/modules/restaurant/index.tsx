@@ -1,5 +1,6 @@
 import type { AppModule } from "../types";
 import { CentralKitchenPage } from "./CentralKitchen";
+import { RestaurantChainTab } from "./Chain";
 import { FloorPage } from "./Floor";
 import { KitchenPage } from "./Kitchen";
 import { MenuPage } from "./Menu";
@@ -37,6 +38,7 @@ export const restaurantModule: AppModule = {
     { path: "restaurant/settings", element: <RestaurantSettingsPage />, nav: { label: "Outlet settings", icon: "⚙️" } },
     { path: "restaurant/online-settings", element: <OnlineSettingsPage />, nav: { label: "Online settings", icon: "🔌" } },
   ],
+  settings: { path: "restaurant-chain", label: "Restaurant chain", element: <RestaurantChainTab /> },
   TopbarStatus: RestaurantOutboxStatus,
   signOutWarning: restaurantOutboxWarning,
   onboarding: {

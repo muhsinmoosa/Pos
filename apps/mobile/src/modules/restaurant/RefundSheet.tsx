@@ -1,6 +1,6 @@
-// Refund a paid bill from the phone (billing counter): an amount over the whole bill (all that is left by default),
-// how it goes back and a reason. A manager approves (or gives a PIN). The credit note is listed on the order; refunds
-// by item and printing the credit note are on the desktop app.
+// Refund a paid bill from the phone (billing counter), like the desktop: portions of items (their service/packaging
+// charges follow) or an amount over the whole bill (all that is left by default), how it goes back and a reason. A
+// manager approves (or gives a PIN). The credit note is listed on the order; printing it is on the desktop app.
 import { useEffect, useRef, useState } from "react";
 import { KeyboardAvoidingView, Modal, Platform, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -10,7 +10,8 @@ import { api } from "../../api";
 import { useStore } from "../../session";
 import { errorMessage } from "../../errors";
 import { isApprovalCancelled, useApproval } from "../../approval";
-import { formatMoney } from "../../format";
+import { formatMoney, formatQty } from "../../format";
+import { chosenRefundLines, refundableLines, refundLeft } from "./refund";
 import { Button, Chips, Field, H2, Muted, Row, s } from "../../ui";
 import { colors, space } from "../../theme";
 
@@ -31,6 +32,8 @@ export function RefundSheet({ order: o, visible, onClose, onDone }: { order: Res
   const approve = useApproval();
   const left = o.total - o.refunded;
   const id = useRef(Crypto.randomUUID());
+  const [mode, setMode] = useState<"lines" | "amount">("lines");
+  const [qtys, setQtys] = useState<Record<string, string>>({});
   const [amount, setAmount] = useState(toMoneyInput(left, currency));
   const [way, setWay] = useState<Way>("cash");
   const [reason, setReason] = useState("");
@@ -39,6 +42,7 @@ export function RefundSheet({ order: o, visible, onClose, onDone }: { order: Res
   useEffect(() => {
     if (visible) {
       setAmount(toMoneyInput(o.total - o.refunded, currency));
+      setQtys({});
       setError(null);
     }
   }, [visible, o.total, o.refunded, currency]);
@@ -49,7 +53,11 @@ export function RefundSheet({ order: o, visible, onClose, onDone }: { order: Res
   if (paid.has("voucher")) ways.push("voucher");
   ways.push("credit");
   const value = parseMoney(amount, currency);
-  const valid = Number.isFinite(value) && value > 0 && value <= left && reason.trim().length > 0;
+  const lines = refundableLines(o.lines);
+  const chosen = chosenRefundLines(o.lines, qtys);
+  const valid =
+    reason.trim().length > 0 &&
+    (mode === "lines" ? chosen.lines.length > 0 && !chosen.error : Number.isFinite(value) && value > 0 && value <= left);
   const refund = async () => {
     setBusy(true);
     setError(null);
@@ -58,7 +66,8 @@ export function RefundSheet({ order: o, visible, onClose, onDone }: { order: Res
         (pin) =>
           api.restaurant.refund(store.id, o.id, {
             id: id.current,
-            amount: value,
+            lines: mode === "lines" ? chosen.lines : undefined,
+            amount: mode === "amount" ? value : undefined,
             method: way === "credit" ? "voucher" : way,
             storeCredit: way === "credit" || undefined,
             reason: reason.trim(),
@@ -84,7 +93,42 @@ export function RefundSheet({ order: o, visible, onClose, onDone }: { order: Res
               Paid {formatMoney(o.total, currency)}
               {o.refunded ? ` · refunded ${formatMoney(o.refunded, currency)}` : ""}. A manager approves. Food isn't returned to stock.
             </Muted>
-            <Field label={`Amount (up to ${formatMoney(left, currency)})`} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" />
+            <Chips options={["lines", "amount"] as const} value={mode} onChange={setMode} labels={{ lines: "By item", amount: "An amount" }} />
+            {mode === "lines" ? (
+              <>
+                {lines.map((l) => (
+                  <Row key={l.id} style={{ gap: space.sm }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.body}>{l.name}</Text>
+                      <Muted>
+                        {formatQty(l.quantity)} sold · {formatMoney(l.total, currency)}
+                        {l.refundedQuantity ? ` · ${formatQty(l.refundedQuantity)} refunded` : ""}
+                      </Muted>
+                    </View>
+                    <View style={{ width: 90 }}>
+                      <Field
+                        label="Refund"
+                        value={qtys[l.id] ?? ""}
+                        placeholder="0"
+                        onChangeText={(t) => setQtys({ ...qtys, [l.id]: t })}
+                        keyboardType="decimal-pad"
+                        accessibilityLabel={`Refund ${l.name}`}
+                      />
+                    </View>
+                    <Button title="All" variant="ghost" onPress={() => setQtys({ ...qtys, [l.id]: String(refundLeft(l)) })} />
+                  </Row>
+                ))}
+                {lines.length === 0 ? <Muted>Every item was refunded; refund an amount instead.</Muted> : null}
+                {chosen.error ? <Text style={{ color: colors.danger }}>{chosen.error}</Text> : null}
+              </>
+            ) : (
+              <Field
+                label={`Amount, spread over the whole bill (up to ${formatMoney(left, currency)})`}
+                value={amount}
+                onChangeText={setAmount}
+                keyboardType="decimal-pad"
+              />
+            )}
             <Text style={s.label}>Give back as</Text>
             <Chips options={ways} value={way} onChange={setWay} labels={wayLabel} />
             <View style={{ height: space.sm }} />

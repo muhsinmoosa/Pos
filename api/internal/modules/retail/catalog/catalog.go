@@ -703,13 +703,14 @@ type CatalogItem struct {
 	ExpiredStock float64    `json:"expiredStock"`
 }
 
-const catalogExtra = `, COALESCE(i.price_override, p.price), COALESCE(i.quantity_milli, 0),
+const catalogExtra = `, COALESCE(i.price_override, zp.price, p.price), COALESCE(i.quantity_milli, 0),
 	(SELECT min(b.expires_on) FROM retail_batches b WHERE b.store_id = $2 AND b.product_id = p.id AND b.quantity_milli > 0
 		AND (b.expires_on IS NULL OR b.expires_on >= (now() AT TIME ZONE st.timezone)::date)),
 	(SELECT COALESCE(sum(b.quantity_milli), 0) FROM retail_batches b WHERE b.store_id = $2 AND b.product_id = p.id
 		AND b.expires_on < (now() AT TIME ZONE st.timezone)::date)`
 
 const catalogFrom = ` FROM retail_products p JOIN stores st ON st.id = $2 LEFT JOIN retail_inventory i ON i.store_id = $2 AND i.product_id = p.id
+	LEFT JOIN retail_store_zones sz ON sz.store_id = $2 LEFT JOIN retail_zone_prices zp ON zp.zone_id = sz.zone_id AND zp.product_id = p.id
 	WHERE p.business_id = $1`
 
 func scanCatalogItem(row pgx.Row) (CatalogItem, error) {

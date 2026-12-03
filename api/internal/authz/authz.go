@@ -41,6 +41,7 @@ const (
 	CanViewAudit       Relation = "can_view_audit"
 	CanManageSuppliers Relation = "can_manage_suppliers"
 	CanSendOffers      Relation = "can_send_offers"
+	CanManageChain     Relation = "can_manage_chain" // head office of a chain
 )
 
 // Store (CanManageStaff and CanView also exist on store). Modules define their own relations.

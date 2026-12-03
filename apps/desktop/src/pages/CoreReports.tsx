@@ -13,7 +13,9 @@ import { methodName } from "./Customers";
 export function CoreReportsPage() {
   const { business, store, can } = useSession();
   const [range, setRange] = useState<ReportRange>(() => defaultRange(store?.id, can.admin, store?.timezone));
-  const [tab, setTab] = useState<"sales" | "tax" | "export">("sales");
+  const [tab, setTab] = useState<"sales" | "outlets" | "tax" | "export">("sales");
+  // Head office compares every location; store managers see their own only.
+  const tabs = can.admin ? (["sales", "outlets", "tax", "export"] as const) : (["sales", "tax", "export"] as const);
   return (
     <div className="page">
       <div className="page-head">
@@ -21,15 +23,16 @@ export function CoreReportsPage() {
         <span className="muted">{business?.name}</span>
         <div className="spacer" />
         <nav className="seg">
-          {(["sales", "tax", "export"] as const).map((t) => (
+          {tabs.map((t) => (
             <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
-              {{ sales: "Sales", tax: "Tax", export: "Exports" }[t]}
+              {{ sales: "Sales", outlets: "By location", tax: "Tax", export: "Exports" }[t]}
             </button>
           ))}
         </nav>
       </div>
       <DateRange value={range} onChange={setRange} />
       {tab === "sales" && <SalesTab range={range} />}
+      {tab === "outlets" && <OutletsTab range={range} />}
       {tab === "tax" && <TaxTab range={range} />}
       {tab === "export" && <ExportTab range={range} />}
     </div>
@@ -80,6 +83,70 @@ function SalesTab({ range }: { range: ReportRange }) {
         <BucketTable title="Top items" rows={d.topItems} currency={currency} showQty showCost />
       </div>
     </>
+  );
+}
+
+/** Head office: every location side by side over the period (the store filter doesn't apply). */
+function OutletsTab({ range }: { range: ReportRange }) {
+  const { business, currency } = useSession();
+  const bid = business!.id;
+  const r = useQuery({
+    queryKey: ["outletReport", bid, range.from, range.to],
+    queryFn: () => api.outletReport(bid, { from: range.from, to: range.to }),
+  });
+  const m = (v: number) => money(v, currency);
+  if (r.error) return <ErrorBanner error={r.error} />;
+  if (!r.data) return <p className="muted">Loading…</p>;
+  const rows = [...r.data.outlets, r.data.total];
+  return (
+    <section className="panel">
+      <h2>Locations compared</h2>
+      <p className="muted small">Every location of the business for these dates, busiest first. Margin is taxable value less known cost.</p>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Location</th>
+            <th className="num">Bills</th>
+            <th className="num">Gross</th>
+            <th className="num">Returns</th>
+            <th className="num">Net</th>
+            <th className="num">Tax</th>
+            <th className="num">Discounts</th>
+            <th className="num">Average bill</th>
+            <th className="num">Margin</th>
+            <th>Share of net</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((o, i) => (
+            <tr key={o.storeId || "total"} className={i === rows.length - 1 ? "strong" : ""}>
+              <td>
+                {o.name} {o.code && <span className="mono muted">{o.code}</span>}
+              </td>
+              <td className="num">
+                {o.invoices}
+                {o.creditNotes > 0 && <span className="muted small"> / {o.creditNotes} ret.</span>}
+              </td>
+              <td className="num">{m(o.gross)}</td>
+              <td className="num">{m(o.returns)}</td>
+              <td className="num strong">{m(o.net)}</td>
+              <td className="num">{m(o.tax)}</td>
+              <td className="num">{m(o.discount)}</td>
+              <td className="num">{m(o.averageBill)}</td>
+              <td className="num">{o.cost > 0 ? m(o.margin) : "—"}</td>
+              <td>
+                <div className="row" style={{ gap: 6 }}>
+                  <div style={{ width: 80, height: 8, background: "var(--border)", borderRadius: 4 }}>
+                    <div style={{ width: `${o.shareBps / 100}%`, height: 8, background: "var(--primary)", borderRadius: 4 }} />
+                  </div>
+                  <span className="small">{pct(o.shareBps)}</span>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }
 

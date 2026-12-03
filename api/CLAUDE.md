@@ -35,7 +35,10 @@ The architecture overview is in the root `README.md`.
     (`Seller`, `TaxRate`, customers, `RecordPayment`, `Approve`, `Audit`, suppliers) and growth helpers, listed in
     `../docs/modules.md`.
   - Commerce: `taxrates.go`, `customers.go` (credit/khata), `suppliers.go`, `shifts.go` (X/Z, `RecordPayment`),
-    `audit.go` (PINs, `Approve`, audit log), `reports.go` + `gstr1.go` (built from modules' `Documents`).
+    `audit.go` (PINs, `Approve`, audit log), `reports.go` + `gstr1.go` (built from modules' `Documents`),
+    `outlets_report.go` (every location side by side for head office).
+  - Chain controls: business relation `can_manage_chain` (owner/admin) is head office; modules keep and enforce
+    their own chain rules and price zones and let head office through.
   - Growth: `settings.go` (per-business JSON sections in `business_settings`; `Integrations` = providers from
     config, `DevIntegrations` sandboxes by default), `loyalty.go` (points as expiring lots, FIFO), `vouchers.go`
     (gift vouchers, store credit), `messages.go` (templates, consent, `message_log`), `campaigns.go` (offers to
@@ -65,13 +68,19 @@ The architecture overview is in the root `README.md`.
       `trackBatches`, extra barcodes and packs (`retail_product_barcodes`: pack size, own price), variants (a parent
       with `variant_options` isn't sold; variants have `parent_id` + `attributes`).
     - `Resolve` / `scan`: a code is a product barcode or SKU, a pack barcode, or a weighing-scale label.
-    - `promotions.go`: promotions (applied by `promo`) and price lists, a customer's list in `retail_customer_price_lists`.
+    - `promotions.go`: promotions (applied by `promo`; `store_id` = one store only) and price lists, a customer's list
+      in `retail_customer_price_lists`.
+    - `chain.go`: chain rules (`store_prices`, `store_promotions` in `retail_settings`), price zones
+      (`retail_price_zones`, `retail_zone_prices`, `retail_store_zones`; saving touches the products so offline
+      tills resync), store-run promotions (`can_run_store_promotions` + the rule; 403 when off). Till price =
+      customer price list, store price, zone price, product price.
   - `settings`: per-business retail settings (discount approval threshold, scale label format, near-expiry days,
     expired policy) and the EAN-13 scale label decoder.
   - `stock`: `Apply` changes stock, logs the movement and keeps batches (in: by batch number/expiry; out: first
     expiry first, expired only when the policy allows); `Next` numbers every store document series.
   - `promo`: pure promotion engine (buy X get Y, slabs, discounts, bundles; schedules, coupons; one per line, best first).
-  - `inventory`: stock per store in thousandths, adjustments (batch aware), store price, reorder level; `batches.go`
+  - `inventory`: stock per store in thousandths, adjustments (batch aware), store price (422 `priceOverride` when
+    the chain rules lock it and the caller isn't head office), zone price, reorder level; `batches.go`
     (expiry report), `counts.go` (count sessions, variance at cost, apply), `transfers.go` (send, receive, cancel).
   - `purchasing`: purchase orders, goods received (tax-exclusive bills, landed cost with charges → product and batch
     cost, `PostSupplier` bill), purchase returns (debit notes), reorder suggestions → draft order. Core `can_purchase`.
@@ -96,7 +105,12 @@ The architecture overview is in the root `README.md`.
     recipes (ingredient quantity per portion), and the outlet menu.
     - Outlet menu: price override and on/off switch, `portionsLeft` from ingredient stock, serving hours
       (`inWindow`) and channels, `available`. Combos are available as their parts allow.
+    - Price = the outlet's override, else its price zone's, else the menu price (`zonePrice` shown).
     - `menuChanged` and `stockChanged` tell the online channels.
+  - `chain.go`: chain rules (`restaurant_chain_settings`: outlet prices, outlet on/off switch; enforced in
+    `SetOutletItem` with 422 `priceOverride` / `enabled`, shown per caller as `priceLocked` / `switchLocked`) and
+    price zones (`restaurant_price_zones`, `restaurant_zone_prices`, `restaurant_outlet_zones`; saving re-sends
+    online menus). Head office (`can_manage_chain`) is not bound by the rules.
   - `options.go`: variants (price, recipe scale), add-on groups (min/max), combos (parts), channels and serving
     hours per category and dish; `choose` prices a line's choice.
   - `settings.go`: outlet billing rules (service charge %, its order types and tax rate, discount approval
@@ -174,7 +188,8 @@ Core:
 - Suppliers: `GET|POST /businesses/:bid/suppliers`, `GET|PUT …/:spid`, `GET …/:spid/ledger`, `POST …/:spid/payments`
 - Shifts: `GET|POST /stores/:sid/shifts`, `GET …/current`, `GET …/:shid`, `POST …/:shid/cash`, `POST …/:shid/close`
 - PIN and audit: `GET|PUT /businesses/:bid/pin`, `GET /businesses/:bid/audit` (`storeId`, `action` prefix, `from`, `to`)
-- Reports: `GET /businesses/:bid/reports/sales|tax|gstr1|documents.csv` (`from`, `to`, `storeId`)
+- Reports: `GET /businesses/:bid/reports/sales|tax|gstr1|documents.csv` (`from`, `to`, `storeId`), `GET …/reports/outlets`
+  (every location compared; business-wide `can_view_reports`)
 - Growth settings: `GET /businesses/:bid/settings`, `PUT …/settings/loyalty|messaging|einvoice|accounting|payments`
 - Vouchers: `GET|POST /businesses/:bid/vouchers` (`q`, `active`), `GET …/:code`, `POST …/:code/void`
 - Messages: `GET /businesses/:bid/message-templates`, `PUT …/message-templates/:key/:channel`, `GET /businesses/:bid/messages`,
@@ -188,8 +203,10 @@ Core:
   `POST …/:pid/cancel` (409 when the device had already charged the card: the intent is then succeeded)
 
 Retail (`/businesses/:bid/retail`, `/stores/:sid/retail`):
-- Business: `categories`, `products` (CRUD; `parentId` filter), `settings`, `promotions` (CRUD), `price-lists` (CRUD),
-  `customers/:cid/price-list`
+- Business: `categories`, `products` (CRUD; `parentId` filter), `settings`, `promotions` (CRUD, `storeId`), `price-lists` (CRUD),
+  `customers/:cid/price-list`, `chain` (GET, PUT), `price-zones` (CRUD)
+- Store chain: `chain` (the rules for the caller here, zone), `promotions` (GET: those that apply here; POST, PUT, DELETE
+  `promotions/:prid`: the store's own)
 - Till: `catalog` (`barcode` matches packs, `parentId`), `scan?code=`, `sales` (`customerId` filter), `sales/quote`,
   `sales/:id`, `sales/:id/refunds`, `exchanges`, `held-bills`, `held-bills/:hid/recall`, `reports/daily`
 - Stock: `inventory`, `inventory/adjustments`, `inventory/:pid`, `inventory/:pid/movements`, `batches` (`status`
@@ -199,7 +216,7 @@ Retail (`/businesses/:bid/retail`, `/stores/:sid/retail`):
   `purchase-returns`, `purchase-returns/:rid`, `reorder`, `reorder/draft`
 
 Restaurant (`/businesses/:bid/restaurant`, `/stores/:sid/restaurant`):
-- Business: `categories`, `items` (with `recipe`), `ingredients` (CRUD)
+- Business: `categories`, `items` (with `recipe`), `ingredients` (CRUD), `chain` (GET, PUT), `price-zones` (CRUD)
 - Outlet menu, tables and floor: `menu`, `menu/:iid` (on/off, price), `tables`, `tables/:tid`, `floor`
 - Orders:
   - `orders` (GET filters: `status` incl. `running`, `type`, `date`, `q`; POST to open one), `orders/:oid`, `orders/:oid/invoice`
