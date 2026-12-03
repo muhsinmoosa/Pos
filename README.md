@@ -40,8 +40,8 @@ Shared by every kind of business (screens on desktop and mobile; contracts in [`
 | Tax and invoices | Tax rates of any country (components, inter-region), legal details, tax ID per location, round-off |
 | Customers and suppliers | Credit (khata) with statements and dues, supplier ledgers and payments |
 | Cash | Shifts with float, pay in/out, X and Z reports; manager PIN approvals; audit log |
-| Reports | Sales and tax across modules and locations, HSN summary, GSTR-1 JSON, CSV, Tally XML, journal CSV |
-| Growth | Loyalty points, gift vouchers and store credit, WhatsApp/SMS bills, e-invoices (India IRN, Saudi ZATCA QR), dynamic UPI QR and card terminals |
+| Reports | Sales and tax across modules and locations, HSN summary, GSTR-1 JSON, CSV, Tally XML, journal CSV; owner dashboard with alerts (low stock, expiry, transfers to receive, dues, cash differences, many refunds) |
+| Growth | Loyalty points, gift vouchers and store credit, WhatsApp/SMS bills and offers (segments, a voucher per customer, opt-in and opt-out), e-invoices (India IRN, Saudi ZATCA QR), dynamic UPI QR and card terminals |
 | Hardware (desktop) | ESC/POS receipts and kitchen tickets over the network or CUPS, cash drawer, customer display, serial scale |
 
 Outside services are configured on the server (`.env.example`: WhatsApp, SMS, GSP); development uses sandboxes.

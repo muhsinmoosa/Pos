@@ -7,7 +7,8 @@ The architecture overview is in the root `README.md`.
 ## Layout
 
 ### Core (industry-neutral)
-- `cmd/api`: config, picks modules (`MODULES`, default all), migrates, builds the OpenFGA model, wires and serves.
+- `cmd/api`: config, picks modules (`MODULES`, default all), migrates, builds the OpenFGA model, wires and serves
+  (plus the outbox, the modules' runners and `RunCampaigns`).
   `api healthcheck` is used by the container HEALTHCHECK.
 - `internal/config`: env vars (`.env.example` lists all). Production requires fixed OpenFGA and Hydra client IDs.
 - `internal/auth`: `Ory` authenticator.
@@ -22,7 +23,8 @@ The architecture overview is in the root `README.md`.
   - `Memory` evaluates the same model, for tests.
 - `internal/module`: the plug-in system.
   - `Module` interface: Info (roles, limits), Migrations, FGA, Routes, Usage. Optional: `PublicRouter` (routes
-    under `/public/<id>`, e.g. webhooks) and `Runner` (background work).
+    under `/public/<id>`, e.g. webhooks), `Runner` (background work), `Reporter` / `DocumentFinder` (`report.go`)
+    and `Alerter` (`alert.go`: dashboard alerts; `AlertRows` decodes a `json_agg` row).
   - `Registry`: clash checks, plans view, role lookup, `Mount` with the per-business "module on" gate (404 when off).
   - `CoreRoles` (manager) and `CoreLimits` (stores).
 - `internal/modules`: `Available()` lists the compiled-in modules. `Select`, `Registry`, `Migrations`, `Model` and `Wire` are the glue. Its tests run every module's `.fga.yaml`.
@@ -36,7 +38,10 @@ The architecture overview is in the root `README.md`.
     `audit.go` (PINs, `Approve`, audit log), `reports.go` + `gstr1.go` (built from modules' `Documents`).
   - Growth: `settings.go` (per-business JSON sections in `business_settings`; `Integrations` = providers from
     config, `DevIntegrations` sandboxes by default), `loyalty.go` (points as expiring lots, FIFO), `vouchers.go`
-    (gift vouchers, store credit), `messages.go` (templates, consent, `message_log`), `einvoices.go` (one per module
+    (gift vouchers, store credit), `messages.go` (templates, consent, `message_log`), `campaigns.go` (offers to
+    customers with `marketing_opt_in`: segments from the customers and the modules' documents, preview, idempotent
+    create, `RunCampaigns` sends 20 every 3 s in the background with an optional gift voucher each, kept only when
+    the message went out; `can_send_offers`), `alerts.go` (core alerts plus every module's `Alerter`), `einvoices.go` (one per module
     document), `exports.go` (Tally XML, journal CSV), `payintents.go` (UPI QR, card terminals). Routes in
     `growth_http.go`.
   - Sub-packages, no database: `einvoice` (IRP payload, IRN, sandbox, GSP client, ZATCA TLV QR), `messaging`
@@ -78,6 +83,7 @@ The architecture overview is in the root `README.md`.
       round-off back; to account, points, voucher or store credit. Exchanges = refund + sale in one transaction.
     - Held bills (`retail_held_bills`) are per store; recall deletes. `documents.go` implements `module.Reporter`
       and `module.DocumentFinder`. The daily report uses the store's timezone.
+  - `alerts.go` (`module.Alerter`): low stock against the reorder level, expired and near-expiry batches, transfers to receive.
   - `perm` holds the relation names.
 - `restaurant`: restaurants ("hotels" in South Asian usage; ADR 0002). Roles waiter, kitchen, biller; limit
   `restaurant.menu_items` (Free 100 active dishes); a store is an outlet.
@@ -119,6 +125,8 @@ The architecture overview is in the root `README.md`.
     discrepancies (audited `restaurant.transfer_discrepancy`). Stock moves as `transfer_out` / `transfer_in`; each line
     keeps the cost it left at (ingredient costs are business-wide).
   - `documents.go`: `module.Reporter` and `module.DocumentFinder` (paid orders as invoices, refunds as credit notes).
+  - `alerts.go` (`module.Alerter`): ingredients at or below their reorder level, indents for a central kitchen, kitchen
+    transfers to receive.
   - `qr.go`, `guestpage.go`: QR table ordering (public routes, a dependency-free guest page); guest lines wait for
     a waiter's accept.
   - `reservations.go`: reservations and waitlist; seating opens a dine-in order.
@@ -156,7 +164,7 @@ Core:
   - `GET|POST /stores/:sid/members`, `DELETE /stores/:sid/members/:uid[?role=]`
 - Platform: `GET /platform/businesses`, `PUT /platform/businesses/:bid/plan`
 - Tax: `GET /public/tax-presets`, `GET|POST /businesses/:bid/tax-rates`, `PUT …/tax-rates/:rid`, `POST …/tax-rates/preset`
-- Customers: `GET|POST /businesses/:bid/customers` (`q`, `due`), `GET|PUT …/:cid`, `GET …/:cid/ledger`, `POST …/:cid/payments`,
+- Customers (`marketingOptIn`, `birthday`; left out = unchanged): `GET|POST /businesses/:bid/customers` (`q`, `due`), `GET|PUT …/:cid`, `GET …/:cid/ledger`, `POST …/:cid/payments`,
   `POST …/:cid/adjustments`, `GET …/:cid/points`, `POST …/:cid/points/adjustments`, `POST …/:cid/messages/dues`
 - Suppliers: `GET|POST /businesses/:bid/suppliers`, `GET|PUT …/:spid`, `GET …/:spid/ledger`, `POST …/:spid/payments`
 - Shifts: `GET|POST /stores/:sid/shifts`, `GET …/current`, `GET …/:shid`, `POST …/:shid/cash`, `POST …/:shid/close`
@@ -166,6 +174,9 @@ Core:
 - Vouchers: `GET|POST /businesses/:bid/vouchers` (`q`, `active`), `GET …/:code`, `POST …/:code/void`
 - Messages: `GET /businesses/:bid/message-templates`, `PUT …/message-templates/:key/:channel`, `GET /businesses/:bid/messages`,
   `POST /stores/:sid/messages/receipt`
+- Offers: `POST /businesses/:bid/campaigns/preview`, `GET|POST /businesses/:bid/campaigns` (`clientId`; same again = 200),
+  `GET …/campaigns/:cid` (with `recipientList`), `POST …/campaigns/:cid/cancel`
+- Dashboard alerts: `GET /businesses/:bid/alerts` (`storeId`)
 - E-invoices: `POST /stores/:sid/einvoices`, `GET /businesses/:bid/einvoices`, `POST …/einvoices/:eid/cancel`, `POST …/einvoices/:eid/eway-bill`
 - Accounting export: `GET /businesses/:bid/exports/tally.xml`, `GET …/exports/journal.csv`
 - Payments: `POST /stores/:sid/payments` (upi | card), `GET …/payments/:pid` (polls the terminal), `POST …/:pid/confirm` (UPI), `POST …/:pid/cancel`
