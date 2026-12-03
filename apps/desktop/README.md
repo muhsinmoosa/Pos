@@ -112,12 +112,19 @@ picks the highlighted dish (`↑/↓`) · `F8` send KOT · `F9` bill · `Esc` cl
 ## Printers and devices
 
 Settings → Devices is saved per computer. Receipts and kitchen tickets print as ESC/POS to a network printer
-(raw TCP, port 9100) or a system printer (CUPS raw queue on Linux/macOS), or as HTML through the system print
-dialog (the fallback, and the only option in the browser and for Windows-only USB printers). The cash drawer opens
+(raw TCP, port 9100) or a system printer, or as HTML through the system print dialog (the fallback, and the only
+option in the browser). System printers get the bytes untouched: a CUPS raw queue (`lp -o raw`) on Linux/macOS, and on
+Windows the spooler's RAW data type through `winspool.drv` (`electron/winprint.ts`: a PowerShell `Add-Type` script run
+with `execFile`, no native module; the printer name and a temp file reach it as environment variables, and only
+printers in the installed list are accepted). Windows USB printers need a driver that passes raw data (the maker's
+ESC/POS driver or "Generic / Text Only"). `npm test` runs the main process's unit tests (`electron/*.test.ts`); the
+Windows path itself is checked only on a Windows till. The cash drawer opens
 through the receipt printer. The customer display is a second window, full screen on a second monitor
 (`#/customer-display`; a `BroadcastChannel` in the browser). The scale is read with Web Serial (Chromium's own
 serial support, so no native module); the main process picks the configured port in `select-serial-port`.
 Modules print through `src/lib/hardware/print.ts` and take UPI/card payments with `components/TakePayment.tsx`.
+Card terminals are set up in Settings → Payments (provider accounts and terminals per store); when a store has
+several, the till asks once which one is at its counter and remembers it on this computer.
 
 ## Modules and roles
 

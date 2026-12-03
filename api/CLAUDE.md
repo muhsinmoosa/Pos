@@ -39,9 +39,14 @@ The architecture overview is in the root `README.md`.
     (gift vouchers, store credit), `messages.go` (templates, consent, `message_log`), `einvoices.go` (one per module
     document), `exports.go` (Tally XML, journal CSV), `payintents.go` (UPI QR, card terminals). Routes in
     `growth_http.go`.
+  - Card terminals: `Integrations.Terminals` by provider name (`sandbox`, `pinelabs` with `PINELABS_API_URL`,
+    `razorpay_pos` with `EZETAP_API_URL`). Each provider's `Fields()` are account fields (the business's credentials,
+    sealed with AES-GCM by `PAYMENTS_SECRET` under `sealed` in the payments JSON, never returned; GET lists
+    `connected` providers) and device fields (per entry of `payments.terminals`, each at one store or any). A card
+    intent takes the counter's `terminal` (or the store's only one) and remembers it for status and cancel.
   - Sub-packages, no database: `einvoice` (IRP payload, IRN, sandbox, GSP client, ZATCA TLV QR), `messaging`
-    (WhatsApp Cloud API, Twilio-style SMS, `Log`), `payments` (UPI deep link, `Terminal` + sandbox),
-    `accounting` (vouchers → Tally XML / CSV), `minor` (minor units → decimal text).
+    (WhatsApp Cloud API, Twilio-style SMS, `Log`), `payments` (UPI deep link, `Terminal`, sandbox,
+    `PineLabs`, `Ezetap`, `Sealer`), `accounting` (vouchers → Tally XML / CSV), `minor` (minor units → decimal text).
 - `internal/db`: pgx pool plus goose. Core migrations live here; each module's migrations run after them, with their own version table.
 - `internal/apperr`: error kinds → JSON.
   - 404 `not_found`, 403 `forbidden`, 422 `invalid` (with `field`), 409 `conflict`, 402 `plan_limit` (with `limit` key and `max`).
@@ -168,7 +173,8 @@ Core:
   `POST /stores/:sid/messages/receipt`
 - E-invoices: `POST /stores/:sid/einvoices`, `GET /businesses/:bid/einvoices`, `POST …/einvoices/:eid/cancel`, `POST …/einvoices/:eid/eway-bill`
 - Accounting export: `GET /businesses/:bid/exports/tally.xml`, `GET …/exports/journal.csv`
-- Payments: `POST /stores/:sid/payments` (upi | card), `GET …/payments/:pid` (polls the terminal), `POST …/:pid/confirm` (UPI), `POST …/:pid/cancel`
+- Payments: `POST /stores/:sid/payments` (upi | card, `terminal`), `GET …/payments/:pid` (polls the terminal), `POST …/:pid/confirm` (UPI),
+  `POST …/:pid/cancel` (409 when the device had already charged the card: the intent is then succeeded)
 
 Retail (`/businesses/:bid/retail`, `/stores/:sid/retail`):
 - Business: `categories`, `products` (CRUD; `parentId` filter), `settings`, `promotions` (CRUD), `price-lists` (CRUD),

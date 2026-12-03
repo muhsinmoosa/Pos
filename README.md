@@ -41,10 +41,10 @@ Shared by every kind of business (screens on desktop and mobile; contracts in [`
 | Customers and suppliers | Credit (khata) with statements and dues, supplier ledgers and payments |
 | Cash | Shifts with float, pay in/out, X and Z reports; manager PIN approvals; audit log |
 | Reports | Sales and tax across modules and locations, HSN summary, GSTR-1 JSON, CSV, Tally XML, journal CSV |
-| Growth | Loyalty points, gift vouchers and store credit, WhatsApp/SMS bills, e-invoices (India IRN, Saudi ZATCA QR), dynamic UPI QR and card terminals |
-| Hardware (desktop) | ESC/POS receipts and kitchen tickets over the network or CUPS, cash drawer, customer display, serial scale |
+| Growth | Loyalty points, gift vouchers and store credit, WhatsApp/SMS bills, e-invoices (India IRN, Saudi ZATCA QR), dynamic UPI QR and card terminals (Pine Labs Plutus Cloud, Razorpay POS / Ezetap) |
+| Hardware (desktop) | ESC/POS receipts and kitchen tickets over the network, CUPS or the Windows spooler (raw), cash drawer, customer display, serial scale |
 
-Outside services are configured on the server (`.env.example`: WhatsApp, SMS, GSP); development uses sandboxes.
+Outside services are configured on the server (`.env.example`: WhatsApp, SMS, GSP, card terminal providers); development uses sandboxes.
 
 ## Plans
 
