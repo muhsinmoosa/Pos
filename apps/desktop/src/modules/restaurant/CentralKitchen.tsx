@@ -30,7 +30,8 @@ export function CentralKitchenPage() {
   const { store, sid } = useOutlet();
   const settings = useQuery({ queryKey: ["restaurant", "settings", sid], queryFn: () => api.restaurant.settings(sid), enabled: !!sid });
   const isKitchen = !!settings.data?.centralKitchen;
-  const [tab, setTab] = useState<Tab>("indents");
+  // The tab picked at this outlet; a central kitchen opens on the indents it gets.
+  const [picked, setPicked] = useState<{ sid: string; tab: Tab } | null>(null);
   const [newIndent, setNewIndent] = useState(false);
   if (!store) return <NoOutlet />;
   const tabs: { id: Tab; label: string }[] = [
@@ -38,6 +39,8 @@ export function CentralKitchenPage() {
     { id: "receive", label: "Receive" },
   ];
   if (isKitchen) tabs.push({ id: "kitchen", label: "Indents to this kitchen" }, { id: "dispatched", label: "Dispatched" });
+  const tab = picked?.sid === sid && tabs.some((t) => t.id === picked.tab) ? picked.tab : isKitchen ? "kitchen" : "indents";
+  const setTab = (t: Tab) => setPicked({ sid, tab: t });
   return (
     <div className="page">
       <div className="page-head">
