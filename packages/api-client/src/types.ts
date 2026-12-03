@@ -652,7 +652,7 @@ export interface Campaign {
 export interface CampaignRecipient {
   customerId: string;
   name: string;
-  status: "pending" | "sent" | "failed" | "skipped" | "cancelled";
+  status: "pending" | "sending" | "sent" | "failed" | "skipped" | "cancelled";
   voucherCode: string;
   error: string;
   updatedAt: string;

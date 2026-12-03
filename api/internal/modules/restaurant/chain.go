@@ -61,7 +61,8 @@ func (s *Service) SaveChainPolicy(ctx context.Context, userID, businessID string
 }
 
 // PriceZone is a named price list for a group of outlets (city, airport, highway). Dishes not listed sell at the
-// menu price; an outlet's own override (when allowed) still comes first.
+// menu price; an outlet's own override (when allowed) still comes first. A dish sold by variant (half/full) is
+// priced per variant.
 type PriceZone struct {
 	ID       string      `json:"id"`
 	Name     string      `json:"name"`
@@ -71,8 +72,10 @@ type PriceZone struct {
 
 type ZonePrice struct {
 	ItemID string `json:"itemId"`
-	Name   string `json:"name"` // read only
-	Price  int64  `json:"price"`
+	// VariantID makes this the zone's price of one variant of the dish; empty = the dish's own price.
+	VariantID string `json:"variantId,omitempty"`
+	Name      string `json:"name"` // read only; "Biryani (Half)" for a variant
+	Price     int64  `json:"price"`
 }
 
 // PriceZones lists the business's zones with their outlets and prices (anyone who sees the business).
@@ -87,8 +90,14 @@ func (s *Service) priceZones(ctx context.Context, businessID, id string) ([]Pric
 	rows, err := s.pool.Query(ctx, `SELECT z.id, z.name,
 		ARRAY(SELECT oz.store_id::text FROM restaurant_outlet_zones oz JOIN stores st ON st.id = oz.store_id
 			WHERE oz.zone_id = z.id ORDER BY lower(st.name)),
-		COALESCE((SELECT json_agg(json_build_object('itemId', zp.item_id, 'name', i.name, 'price', zp.price) ORDER BY lower(i.name))
-			FROM restaurant_zone_prices zp JOIN restaurant_items i ON i.id = zp.item_id WHERE zp.zone_id = z.id AND NOT i.archived), '[]')
+		COALESCE((SELECT json_agg(json_build_object('itemId', p.item_id, 'variantId', p.variant_id, 'name', p.name, 'price', p.price)
+				ORDER BY lower(p.item), p.position)
+			FROM (SELECT zp.item_id, '' AS variant_id, i.name AS item, i.name, zp.price, -1 AS position
+					FROM restaurant_zone_prices zp JOIN restaurant_items i ON i.id = zp.item_id WHERE zp.zone_id = z.id AND NOT i.archived
+				UNION ALL
+				SELECT v.item_id, v.id::text, i.name, i.name || ' (' || v.name || ')', zv.price, v.position
+					FROM restaurant_zone_variant_prices zv JOIN restaurant_item_variants v ON v.id = zv.variant_id
+					JOIN restaurant_items i ON i.id = v.item_id WHERE zv.zone_id = z.id AND NOT i.archived) p), '[]')
 		FROM restaurant_price_zones z WHERE z.business_id = $1 AND ($2 = '' OR z.id::text = $2) ORDER BY lower(z.name)`, businessID, id)
 	if err != nil {
 		return nil, err
@@ -117,6 +126,7 @@ func (s *Service) SavePriceZone(ctx context.Context, userID, businessID, id stri
 		return PriceZone{}, apperr.Invalidf("prices", "at most 5000")
 	}
 	items := make([]string, 0, len(in.Prices))
+	var variants, variantItems []string
 	for i, p := range in.Prices {
 		if !apperr.IsUUID(p.ItemID) {
 			return PriceZone{}, apperr.Invalidf(fmt.Sprintf("prices[%d].itemId", i), "unknown dish")
@@ -124,7 +134,14 @@ func (s *Service) SavePriceZone(ctx context.Context, userID, businessID, id stri
 		if p.Price < 0 {
 			return PriceZone{}, apperr.Invalidf(fmt.Sprintf("prices[%d].price", i), "0 or more")
 		}
-		items = append(items, p.ItemID)
+		switch {
+		case p.VariantID == "":
+			items = append(items, p.ItemID)
+		case !apperr.IsUUID(p.VariantID):
+			return PriceZone{}, apperr.Invalidf(fmt.Sprintf("prices[%d].variantId", i), "unknown variant")
+		default:
+			variants, variantItems = append(variants, p.VariantID), append(variantItems, p.ItemID)
+		}
 	}
 	for _, sid := range in.StoreIDs {
 		if !apperr.IsUUID(sid) {
@@ -142,6 +159,15 @@ func (s *Service) SavePriceZone(ctx context.Context, userID, businessID, id stri
 		}
 		if n != len(items) {
 			return apperr.Invalidf("prices", "unknown dish (or listed twice)")
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(DISTINCT v.id) FROM unnest($2::uuid[], $3::uuid[]) AS p (variant_id, item_id)
+			JOIN restaurant_item_variants v ON v.id = p.variant_id AND v.item_id = p.item_id
+			JOIN restaurant_items i ON i.id = v.item_id WHERE i.business_id = $1 AND NOT i.archived`,
+			businessID, variants, variantItems).Scan(&n); err != nil {
+			return err
+		}
+		if n != len(variants) {
+			return apperr.Invalidf("prices", "unknown variant of a dish (or listed twice)")
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(DISTINCT id) FROM stores WHERE business_id = $1 AND id = ANY($2::uuid[])`,
 			businessID, in.StoreIDs).Scan(&n); err != nil {
@@ -167,10 +193,19 @@ func (s *Service) SavePriceZone(ctx context.Context, userID, businessID, id stri
 			if _, err := tx.Exec(ctx, `DELETE FROM restaurant_zone_prices WHERE zone_id = $1`, id); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `DELETE FROM restaurant_zone_variant_prices WHERE zone_id = $1`, id); err != nil {
+				return err
+			}
 		}
 		for _, p := range in.Prices {
-			if _, err := tx.Exec(ctx, `INSERT INTO restaurant_zone_prices (zone_id, item_id, price) VALUES ($1, $2, $3)`,
-				id, p.ItemID, p.Price); err != nil {
+			var err error
+			if p.VariantID == "" {
+				_, err = tx.Exec(ctx, `INSERT INTO restaurant_zone_prices (zone_id, item_id, price) VALUES ($1, $2, $3)`, id, p.ItemID, p.Price)
+			} else {
+				_, err = tx.Exec(ctx, `INSERT INTO restaurant_zone_variant_prices (zone_id, variant_id, price) VALUES ($1, $2, $3)`,
+					id, p.VariantID, p.Price)
+			}
+			if err != nil {
 				return err
 			}
 		}

@@ -877,11 +877,12 @@ export interface RestaurantPriceZone {
   name: string;
   /** Outlets in this zone (an outlet is in at most one; saving moves them here). */
   storeIds: string[];
-  prices: { itemId: string; name: string; price: number }[];
+  /** A dish sold by variant (half/full) is priced per variant: `variantId` set, `name` like "Biryani (Half)". */
+  prices: { itemId: string; variantId?: string; name: string; price: number }[];
 }
 
 export interface RestaurantPriceZoneInput {
   name: string;
   storeIds: string[];
-  prices: { itemId: string; price: number }[];
+  prices: { itemId: string; variantId?: string; price: number }[];
 }

@@ -6,7 +6,11 @@ import (
 )
 
 type chainMenuItem struct {
-	ID     string
+	ID       string
+	Variants []struct {
+		ID    string
+		Price int64
+	}
 	Outlet struct {
 		Price         int64
 		PriceOverride *int64
@@ -105,6 +109,42 @@ func TestRestaurantChainControls(t *testing.T) {
 	if it := e.chainItem(f.owner, fort.ID, f.biryani); it.Outlet.Price != 25000 || it.Outlet.ZonePrice != nil {
 		t.Fatalf("Fort = %+v", it.Outlet)
 	}
+	// A dish sold by variant is zoned per variant: Half costs more at the airport, Full stays on the menu price.
+	var thali struct {
+		ID       string
+		Variants []struct{ ID string }
+	}
+	e.must(201, f.owner, "POST", B+"/items", map[string]any{"name": "Thali", "price": 20000,
+		"variants": []map[string]any{{"name": "Half", "price": 12000, "recipeScale": 0.5}, {"name": "Full", "price": 20000}}}, &thali)
+	half, full := thali.Variants[0].ID, thali.Variants[1].ID
+	zone["prices"] = []map[string]any{{"itemId": f.biryani, "price": 30000}, {"itemId": f.biryani, "variantId": half, "price": 1}}
+	if got := e.do(f.owner, "PUT", B+"/price-zones/"+z.ID, zone, &er); got != 422 || er.Field != "prices" {
+		t.Fatalf("another dish's variant: %d %+v", got, er)
+	}
+	zone["prices"] = []map[string]any{{"itemId": f.biryani, "price": 30000}, {"itemId": thali.ID, "variantId": half, "price": 15000}}
+	var zv struct {
+		Prices []struct {
+			ItemID, VariantID, Name string
+			Price                   int64
+		}
+	}
+	e.must(200, f.owner, "PUT", B+"/price-zones/"+z.ID, zone, &zv)
+	if len(zv.Prices) != 2 || zv.Prices[1].VariantID != half || zv.Prices[1].Name != "Thali (Half)" || zv.Prices[1].Price != 15000 {
+		t.Fatalf("zone with a variant = %+v", zv)
+	}
+	if it := e.chainItem(manager, f.sid, thali.ID); it.Variants[0].Price != 15000 || it.Variants[1].Price != 20000 {
+		t.Fatalf("variants at MG Road = %+v", it.Variants)
+	}
+	if it := e.chainItem(f.owner, fort.ID, thali.ID); it.Variants[0].Price != 12000 {
+		t.Fatalf("variants at Fort = %+v", it.Variants)
+	}
+	var ov rOrder
+	e.must(201, f.waiter, "POST", S+"/orders", map[string]any{"type": "takeaway",
+		"lines": []map[string]any{{"itemId": thali.ID, "variantId": half, "quantity": 1}, {"itemId": thali.ID, "variantId": full, "quantity": 1}}}, &ov)
+	if ov.Subtotal != 35000 {
+		t.Fatalf("order at the variant's zone price = %+v", ov)
+	}
+
 	// The till charges the zone price; an outlet override (set by head office) still wins.
 	var o rOrder
 	e.must(201, f.waiter, "POST", S+"/orders", map[string]any{"type": "takeaway", "lines": []map[string]any{{"itemId": f.biryani, "quantity": 1}}}, &o)

@@ -289,8 +289,9 @@ func saveOptions(ctx context.Context, tx pgx.Tx, businessID, itemID string, in *
 	return nil
 }
 
-// loadOptions fills variants, add-on groups and combo parts.
-func (s *Service) loadOptions(ctx context.Context, q querier, list []Item) error {
+// loadOptions fills variants, add-on groups and combo parts. With a store, variants carry that outlet's price (its
+// price zone's, else the menu's).
+func (s *Service) loadOptions(ctx context.Context, q querier, list []Item, storeID string) error {
 	if len(list) == 0 {
 		return nil
 	}
@@ -303,8 +304,11 @@ func (s *Service) loadOptions(ctx context.Context, q querier, list []Item) error
 			list[i].Channels = []string{}
 		}
 	}
-	rows, err := q.Query(ctx, `SELECT item_id, id, name, price, recipe_scale_milli FROM restaurant_item_variants
-		WHERE item_id = ANY($1::uuid[]) ORDER BY item_id, position`, ids)
+	rows, err := q.Query(ctx, `SELECT v.item_id, v.id, v.name, COALESCE(zv.price, v.price), v.recipe_scale_milli
+		FROM restaurant_item_variants v
+		LEFT JOIN restaurant_outlet_zones oz ON oz.store_id = NULLIF($2, '')::uuid
+		LEFT JOIN restaurant_zone_variant_prices zv ON zv.zone_id = oz.zone_id AND zv.variant_id = v.id
+		WHERE v.item_id = ANY($1::uuid[]) ORDER BY v.item_id, v.position`, ids, storeID)
 	if err != nil {
 		return err
 	}

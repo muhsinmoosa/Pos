@@ -24,10 +24,20 @@ export function RestaurantChainTab() {
       loadPolicy={() => api.restaurant.chainPolicy(bid)}
       savePolicy={(p) => api.restaurant.saveChainPolicy(bid, p)}
       zones={async () =>
-        (await api.restaurant.priceZones(bid)).map((z) => ({ ...z, prices: z.prices.map((p) => ({ id: p.itemId, name: p.name, price: p.price })) }))
+        (await api.restaurant.priceZones(bid)).map((z) => ({
+          ...z,
+          // A variant's row is keyed "dish:variant".
+          prices: z.prices.map((p) => ({ id: p.variantId ? `${p.itemId}:${p.variantId}` : p.itemId, name: p.name, price: p.price })),
+        }))
       }
       saveZone={(id, z) => {
-        const body = { ...z, prices: z.prices.map((p) => ({ itemId: p.id, price: p.price })) };
+        const body = {
+          ...z,
+          prices: z.prices.map((p) => {
+            const [itemId, variantId] = p.id.split(":");
+            return { itemId: itemId!, variantId, price: p.price };
+          }),
+        };
         return id ? api.restaurant.updatePriceZone(bid, id, body) : api.restaurant.createPriceZone(bid, body);
       }}
       deleteZone={(id) => api.restaurant.deletePriceZone(bid, id)}
@@ -44,7 +54,10 @@ function DishPicker({ bid, onPick }: { bid: string; onPick: (id: string, name: s
       value=""
       onChange={(e) => {
         const it = items.data?.find((i) => i.id === e.target.value);
-        if (it) onPick(it.id, it.name, it.price);
+        if (!it) return;
+        // A dish sold by variant (half/full) is priced per variant.
+        if (it.variants.length) for (const v of it.variants) onPick(`${it.id}:${v.id}`, `${it.name} (${v.name})`, v.price);
+        else onPick(it.id, it.name, it.price);
       }}
     >
       <option value="">Add a dish…</option>
@@ -52,7 +65,7 @@ function DishPicker({ bid, onPick }: { bid: string; onPick: (id: string, name: s
         ?.filter((i) => i.active)
         .map((i) => (
           <option key={i.id} value={i.id}>
-            {i.name} ({money(i.price, currency)})
+            {i.name} ({i.variants.length ? i.variants.map((v) => v.name).join(", ") : money(i.price, currency)})
           </option>
         ))}
     </select>

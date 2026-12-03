@@ -427,7 +427,7 @@ func (s *Service) loadRecipes(ctx context.Context, list []Item) error {
 	if len(list) == 0 {
 		return nil
 	}
-	if err := s.loadOptions(ctx, s.pool, list); err != nil {
+	if err := s.loadOptions(ctx, s.pool, list, ""); err != nil {
 		return err
 	}
 	idx := map[string]int{}
@@ -561,7 +561,7 @@ func (s *Service) outletMenu(ctx context.Context, q querier, storeID string, ids
 	if err != nil {
 		return nil, err
 	}
-	if err := s.loadOptions(ctx, q, all); err != nil {
+	if err := s.loadOptions(ctx, q, all, storeID); err != nil {
 		return nil, err
 	}
 	byID := map[string]*Item{}

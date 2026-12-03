@@ -44,7 +44,8 @@ The architecture overview is in the root `README.md`.
     (gift vouchers, store credit), `messages.go` (templates, consent, `message_log`), `campaigns.go` (offers to
     customers with `marketing_opt_in`: segments from the customers and the modules' documents, preview, idempotent
     create, `RunCampaigns` sends 20 every 3 s in the background with an optional gift voucher each, kept only when
-    the message went out; `can_send_offers`), `alerts.go` (core alerts plus every module's `Alerter`), `einvoices.go` (one per module
+    the message went out; at most once: the recipient is committed as `sending` before the message leaves and
+    stale ones are settled by `recoverCampaigns`, never resent; `can_send_offers`), `alerts.go` (core alerts plus every module's `Alerter`), `einvoices.go` (one per module
     document), `exports.go` (Tally XML, journal CSV), `payintents.go` (UPI QR, card terminals). Routes in
     `growth_http.go`.
   - Card terminals: `Integrations.Terminals` by provider name (`sandbox`, `pinelabs` with `PINELABS_API_URL`,
@@ -106,6 +107,8 @@ The architecture overview is in the root `README.md`.
     - Outlet menu: price override and on/off switch, `portionsLeft` from ingredient stock, serving hours
       (`inWindow`) and channels, `available`. Combos are available as their parts allow.
     - Price = the outlet's override, else its price zone's, else the menu price (`zonePrice` shown).
+      A dish with variants is priced by variant: the zone's variant price (`restaurant_zone_variant_prices`,
+      a `variantId` on the zone's price entry), else the variant's menu price.
     - `menuChanged` and `stockChanged` tell the online channels.
   - `chain.go`: chain rules (`restaurant_chain_settings`: outlet prices, outlet on/off switch; enforced in
     `SetOutletItem` with 422 `priceOverride` / `enabled`, shown per caller as `priceLocked` / `switchLocked`) and
