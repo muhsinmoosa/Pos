@@ -79,7 +79,7 @@ export function ChainControls<P extends object>(props: ChainControlsProps<P>) {
       </div>
       <p className="muted small">
         A named price list for a group of {props.location}s (a city, an airport). Items not priced in the zone sell at their normal
-        price; a {props.location}'s own price still comes first.
+        price; {/^[aeiou]/i.test(props.location) ? "an" : "a"} {props.location}'s own price still comes first.
       </p>
       <ErrorBanner error={zones.error} />
       <table className="table">
